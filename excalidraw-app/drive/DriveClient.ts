@@ -131,7 +131,15 @@ export class GoogleDriveClient implements DriveClient {
     if (raw) {
       return response;
     }
-    return response.json();
+
+    // DELETE and some PATCHes answer 204 with an empty body; response.json()
+    // rejects on that, which used to surface as a bogus sync error
+    if (response.status === 204) {
+      return null;
+    }
+
+    const text = await response.text();
+    return text ? JSON.parse(text) : null;
   }
 
   /**
