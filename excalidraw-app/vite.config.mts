@@ -5,7 +5,7 @@ import svgrPlugin from "vite-plugin-svgr";
 import { ViteEjsPlugin } from "vite-plugin-ejs";
 import { VitePWA } from "vite-plugin-pwa";
 
-import { devDriveApi } from "./dev-drive-api";
+import { DEV_API_PORT, startDevDriveApi } from "./dev-drive-api";
 import checker from "vite-plugin-checker";
 import { createHtmlPlugin } from "vite-plugin-html";
 import Sitemap from "vite-plugin-sitemap";
@@ -153,6 +153,16 @@ export default defineConfig(({ mode }) => {
       port: Number(envVars.VITE_APP_PORT || 3000),
       // open the browser
       open: true,
+      proxy: {
+        // the Drive auth handlers run on a private port; proxying keeps them
+        // same-origin and ahead of Vite's HTML fallback
+        "/api/drive": {
+          target: `http://127.0.0.1:${DEV_API_PORT}`,
+          changeOrigin: false,
+          // the side server routes on the path without the proxy prefix
+          rewrite: (requestPath) => requestPath.replace(/^\/api\/drive/, ""),
+        },
+      },
     },
     // We need to specify the envDir since now there are no
     //more located in parallel with the vite.config.ts file but in parent dir
@@ -277,16 +287,22 @@ export default defineConfig(({ mode }) => {
     },
     plugins: [
       // serves api/drive/* during `yarn start`; on Vercel they are functions
-      devDriveApi({
-        GOOGLE_CLIENT_ID:
-          serverEnv.GOOGLE_CLIENT_ID ??
-          serverEnv.VITE_APP_GOOGLE_CLIENT_ID ??
-          "",
-        GOOGLE_CLIENT_SECRET: serverEnv.GOOGLE_CLIENT_SECRET ?? "",
-        DRIVE_SESSION_SECRET: serverEnv.DRIVE_SESSION_SECRET ?? "",
-        DRIVE_APP_ORIGIN: serverEnv.DRIVE_APP_ORIGIN ?? "",
-        DRIVE_REDIRECT_URI: serverEnv.DRIVE_REDIRECT_URI ?? "",
-      }),
+      {
+        name: "excalidraw-drive-api",
+        apply: "serve",
+        async configureServer() {
+          await startDevDriveApi({
+            GOOGLE_CLIENT_ID:
+              serverEnv.GOOGLE_CLIENT_ID ??
+              serverEnv.VITE_APP_GOOGLE_CLIENT_ID ??
+              "",
+            GOOGLE_CLIENT_SECRET: serverEnv.GOOGLE_CLIENT_SECRET ?? "",
+            DRIVE_SESSION_SECRET: serverEnv.DRIVE_SESSION_SECRET ?? "",
+            DRIVE_APP_ORIGIN: serverEnv.DRIVE_APP_ORIGIN ?? "",
+            DRIVE_REDIRECT_URI: serverEnv.DRIVE_REDIRECT_URI ?? "",
+          });
+        },
+      },
       Sitemap({
         hostname: "https://excalidraw.com",
         outDir: "build",

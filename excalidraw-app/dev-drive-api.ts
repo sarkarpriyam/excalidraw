@@ -1,13 +1,15 @@
+import { createServer } from "http";
+
 import type { IncomingMessage, ServerResponse } from "http";
-import type { Plugin } from "vite";
 
 /**
- * Serves the `api/drive/*` handlers during `yarn start`.
+ * Runs the `api/drive/*` handlers during `yarn start`.
  *
- * Vercel runs them as functions in production; Vite has no such thing, so the
- * same modules are mounted as dev middleware. Keeping one implementation means
- * the cookie sealing, CSRF state and token refresh behave identically in both
- * places instead of drifting apart.
+ * They are NOT mounted as Vite middleware on purpose: Vite's HTML fallback
+ * answers document requests (the OAuth popup navigations) before plugin
+ * middleware gets a chance, which turned the redirect into `index.html`. Vite's
+ * dev proxy runs ahead of the fallback, so the handlers live on a private port
+ * and `/api/drive` is proxied there — same code, same origin in the browser.
  */
 
 type Handler = (
@@ -23,63 +25,69 @@ const ROUTES: Record<string, () => Promise<{ default: Handler }>> = {
   "/status": () => import("../api/drive/status"),
 };
 
-const readBody = (req: IncomingMessage): Promise<string> =>
-  new Promise((resolve, reject) => {
-    let body = "";
-    req.on("data", (chunk) => {
-      body += chunk;
+export const DEV_API_PORT = Number(process.env.DRIVE_DEV_API_PORT ?? 3003);
+
+let server: ReturnType<typeof createServer> | null = null;
+
+const sendJson = (res: ServerResponse, status: number, body: unknown) => {
+  res.statusCode = status;
+  res.setHeader("Content-Type", "application/json");
+  res.end(JSON.stringify(body));
+};
+
+const listen = async (
+  handler: (req: IncomingMessage, res: ServerResponse) => void,
+) =>
+  new Promise<void>((resolve, reject) => {
+    const instance = createServer(handler);
+    instance.once("error", reject);
+    instance.listen(DEV_API_PORT, "127.0.0.1", () => {
+      server = instance;
+      resolve();
     });
-    req.on("end", () => resolve(body));
-    req.on("error", reject);
   });
 
-export const devDriveApi = (serverEnv: Record<string, string>): Plugin => ({
-  name: "excalidraw-drive-api",
-  apply: "serve",
-  configureServer(server) {
-    // handlers read process.env at request time, exactly like on Vercel
-    for (const [key, value] of Object.entries(serverEnv)) {
-      if (value && !process.env[key]) {
-        process.env[key] = value;
-      }
+/**
+ * Start (once) the side server that backs `/api/drive` in dev.
+ * Server secrets come from `.env.local` through the Vite config.
+ */
+export const startDevDriveApi = async (
+  serverEnv: Record<string, string>,
+): Promise<void> => {
+  for (const [key, value] of Object.entries(serverEnv)) {
+    if (value && !process.env[key]) {
+      process.env[key] = value;
+    }
+  }
+
+  if (server) {
+    return;
+  }
+
+  await listen(async (req, res) => {
+    const url = req.url ?? "/";
+    const route = url.split("?")[0];
+    const loader = ROUTES[route];
+
+    if (!loader) {
+      sendJson(res, 404, { error: "not_found", route });
+      return;
     }
 
-    server.middlewares.use(async (req, res, next) => {
-      const url = req.url ?? "/";
-      if (!url.startsWith("/api/drive")) {
-        next();
-        return;
-      }
-
-      const route = url.slice("/api/drive".length).split("?")[0];
-      const loader = ROUTES[route];
-
-      if (!loader) {
-        res.statusCode = 404;
-        res.setHeader("Content-Type", "application/json");
-        res.end(JSON.stringify({ error: "not_found" }));
-        return;
-      }
-
-      try {
-        // the handlers are Vercel-style and do not read the body, but drain it
-        // so the socket is not left half-read
-        if (req.method === "POST") {
-          req.resume();
-          await readBody(req).catch(() => "");
-        }
-        const { default: handler } = await loader();
-        await handler(req, res);
-      } catch (error: any) {
-        res.statusCode = 500;
-        res.setHeader("Content-Type", "application/json");
-        res.end(
-          JSON.stringify({
-            error: "dev_handler_failed",
-            message: error?.message ?? String(error),
-          }),
-        );
-      }
-    });
-  },
-});
+    try {
+      const { default: handler } = await loader();
+      await handler(req, res);
+    } catch (error: any) {
+      sendJson(res, 500, {
+        error: "dev_handler_failed",
+        message: error?.message ?? String(error),
+      });
+    }
+  }).catch((error: any) => {
+    if (error?.code === "EADDRINUSE") {
+      // another dev server already owns the port; reuse it
+      return;
+    }
+    throw error;
+  });
+};
