@@ -1,6 +1,6 @@
-import { COOKIE_NAMES, readConfig } from "./_lib/config";
-import { refreshAccessToken } from "./_lib/google";
-import { clearCookie, parseCookies, sendJson, unseal } from "./_lib/session";
+import { COOKIE_NAMES, readConfig } from "./_lib/config.js";
+import { refreshAccessToken } from "./_lib/google.js";
+import { clearCookie, parseCookies, sendJson, unseal } from "./_lib/session.js";
 
 import type { IncomingMessage, ServerResponse } from "http";
 

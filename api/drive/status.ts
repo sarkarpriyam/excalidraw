@@ -1,5 +1,5 @@
-import { COOKIE_NAMES, readConfig } from "./_lib/config";
-import { parseCookies, sendJson, unseal } from "./_lib/session";
+import { COOKIE_NAMES, readConfig } from "./_lib/config.js";
+import { parseCookies, sendJson, unseal } from "./_lib/session.js";
 
 import type { IncomingMessage, ServerResponse } from "http";
 

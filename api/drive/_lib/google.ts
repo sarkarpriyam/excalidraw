@@ -1,4 +1,4 @@
-import { DRIVE_SCOPE, redirectUri } from "./config";
+import { DRIVE_SCOPE, redirectUri } from "./config.js";
 
 import type { IncomingMessage } from "http";
 

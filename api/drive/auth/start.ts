@@ -1,14 +1,14 @@
 import { randomBytes } from "crypto";
 
-import { COOKIE_NAMES, readConfig } from "../_lib/config";
-import { buildAuthUrl } from "../_lib/google";
+import { COOKIE_NAMES, readConfig } from "../_lib/config.js";
+import { buildAuthUrl } from "../_lib/google.js";
 import {
   appendCookie,
   isSecureRequest,
   parseCookies,
   serializeCookie,
   sendHtml,
-} from "../_lib/session";
+} from "../_lib/session.js";
 
 import type { IncomingMessage, ServerResponse } from "http";
 
