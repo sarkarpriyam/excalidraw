@@ -24,12 +24,14 @@ const snapshot = (overrides: Partial<SceneSnapshot> = {}): SceneSnapshot =>
 const createFakeClient = (remoteName?: string) => {
   let missing = false;
   let trashed = false;
+  let remoteModifiedTime = "2026-11-30T00:00:00.000Z";
   const calls = {
     folders: 0,
     creates: [] as { name: string; folderId: string; content: string }[],
     updates: [] as { fileId: string; content: string }[],
     renames: [] as { fileId: string; name: string }[],
     metadata: 0,
+    deletes: [] as string[],
   };
 
   // what Drive "really" holds, used by the rename guard
@@ -60,10 +62,12 @@ const createFakeClient = (remoteName?: string) => {
         throw new DriveRequestError("File not found", 404);
       }
       calls.updates.push({ fileId, content });
+      remoteModifiedTime = "2026-11-30T00:00:05.000Z";
       return {
         fileId,
         name: currentName,
-        modifiedTime: "2026-11-30T00:00:01.000Z",
+        modifiedTime: remoteModifiedTime,
+        trashed,
       };
     },
     async getFileRef(fileId) {
@@ -74,12 +78,16 @@ const createFakeClient = (remoteName?: string) => {
       return {
         fileId,
         name: currentName,
-        modifiedTime: "2026-11-30T00:00:00.000Z",
+        modifiedTime: remoteModifiedTime,
         writtenName,
+        trashed,
       };
     },
     async listSceneFiles() {
       return { files: [], nextPageToken: null };
+    },
+    async deleteFile(fileId: string) {
+      calls.deletes.push(fileId);
     },
     async getSceneContent() {
       return "";
@@ -91,10 +99,11 @@ const createFakeClient = (remoteName?: string) => {
       calls.renames.push({ fileId, name });
       currentName = name;
       writtenName = name;
+      remoteModifiedTime = "2026-11-30T00:00:02.000Z";
       return {
         fileId,
         name,
-        modifiedTime: "2026-11-30T00:00:02.000Z",
+        modifiedTime: remoteModifiedTime,
         trashed,
       };
     },
@@ -114,6 +123,10 @@ const createFakeClient = (remoteName?: string) => {
     /** A trashed file answers metadata calls but is invisible in Drive. */
     setTrashed: (value: boolean) => {
       trashed = value;
+    },
+    /** Simulate another device writing the file since our last upload. */
+    setRemoteModifiedTime: (value: string) => {
+      remoteModifiedTime = value;
     },
     /** Simulate our own rename landing while the local record lagged behind. */
     setOwnRenameLanded: (name: string) => {
@@ -138,6 +151,7 @@ const createSync = (
     setOwnRenameLanded,
     setMissing,
     setTrashed,
+    setRemoteModifiedTime,
   } = createFakeClient(remoteName);
   const storage = createMemoryDriveStorage(initial ?? null);
   const states: string[] = [];
@@ -162,6 +176,7 @@ const createSync = (
     setOwnRenameLanded,
     setMissing,
     setTrashed,
+    setRemoteModifiedTime,
   };
 };
 
@@ -444,6 +459,121 @@ describe("DriveSync", () => {
     expect(createsDuringRace).toBe(1);
     expect(storage.read()!.fileId).not.toBe(before);
     expect(storage.read()!.name).toBe("Renamed while deleted.excalidraw");
+  });
+
+  it("reports a missing file at startup instead of waiting for a write", async () => {
+    const { sync, storage, setMissing } = createSync();
+
+    sync.schedule(snapshot());
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    expect(await sync.verifyAdoption()).toBe("ok");
+
+    setMissing(true);
+    expect(await sync.verifyAdoption()).toBe("missing");
+    // the record is kept: the caller recreates on the next flush
+    expect(storage.read()).not.toBeNull();
+  });
+
+  it("treats a trashed file as missing at startup", async () => {
+    const { sync, setTrashed } = createSync();
+    sync.schedule(snapshot());
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+
+    setTrashed(true);
+    expect(await sync.verifyAdoption()).toBe("missing");
+  });
+
+  it("refreshes the Drive name at startup without claiming a manual rename", async () => {
+    const { sync, storage, setRemoteName } = createSync();
+    sync.schedule(snapshot());
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+
+    setRemoteName("Renamed by hand.excalidraw");
+    expect(await sync.verifyAdoption()).toBe("ok");
+
+    expect(storage.read()?.name).toBe("Renamed by hand.excalidraw");
+    expect(storage.read()?.ownsName).toBe(false);
+  });
+
+  it("deletes the Drive copy and forgets the adoption", async () => {
+    const { sync, calls, storage } = createSync();
+    sync.schedule(snapshot());
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    const adopted = storage.read()!;
+
+    await sync.deleteAdopted();
+
+    expect(calls.deletes).toEqual([adopted.fileId]);
+    expect(storage.read()).toBeNull();
+  });
+
+  it("holds the upload and reports a clash when another device wrote first", async () => {
+    const { sync, calls, storage, setRemoteModifiedTime } = createSync();
+    const clashes: any[] = [];
+    // attach the clash hook the same way the controller does
+    (sync as any).options.onClash = (info: any) => clashes.push(info);
+
+    sync.schedule(snapshot());
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    const recordBefore = storage.read()!;
+
+    // another device writes the file
+    setRemoteModifiedTime("2026-11-30T00:00:09.000Z");
+
+    sync.schedule(
+      snapshot({
+        elements: [{ id: "a" }] as unknown as SceneSnapshot["elements"],
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+
+    expect(clashes).toHaveLength(1);
+    expect(calls.updates).toHaveLength(0);
+    expect(storage.read()!.modifiedTime).toBe(recordBefore.modifiedTime);
+    expect(sync.hasPendingClash()).toBe(true);
+  });
+
+  it("resolves a clash with Keep mine by overwriting", async () => {
+    const { sync, calls, storage, setRemoteModifiedTime } = createSync();
+
+    sync.schedule(snapshot());
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    setRemoteModifiedTime("2026-11-30T00:00:09.000Z");
+    sync.schedule(
+      snapshot({
+        elements: [{ id: "a" }] as unknown as SceneSnapshot["elements"],
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+
+    await sync.resolveClash("mine");
+
+    expect(calls.updates).toHaveLength(1);
+    expect(storage.read()!.modifiedTime).toBe("2026-11-30T00:00:05.000Z");
+    expect(sync.hasPendingClash()).toBe(false);
+  });
+
+  it("resolves a clash with Save as copy by adopting a new file", async () => {
+    const { sync, calls, storage, setRemoteModifiedTime } = createSync();
+
+    sync.schedule(snapshot());
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    const originalId = storage.read()!.fileId;
+
+    setRemoteModifiedTime("2026-11-30T00:00:09.000Z");
+    sync.schedule(
+      snapshot({
+        elements: [{ id: "a" }] as unknown as SceneSnapshot["elements"],
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+
+    await sync.resolveClash("copy");
+
+    expect(calls.creates).toHaveLength(2);
+    expect(storage.read()!.fileId).not.toBe(originalId);
+    expect(storage.read()!.name).toMatch(/\(conflict .*\)\.excalidraw$/);
+    expect(calls.updates).toHaveLength(0);
   });
 
   it("keeps the work pending and reports an error when the upload fails", async () => {

@@ -13,7 +13,7 @@ import {
   signIn as authSignIn,
   signOut as authSignOut,
 } from "./DriveAuth";
-import { driveUiStateAtom } from "./DriveState";
+import { driveClashAtom, driveUiStateAtom } from "./DriveState";
 import { localDriveStorage } from "./DriveStorage";
 import { DriveSync } from "./DriveSync";
 import { digestContent } from "./digest";
@@ -87,6 +87,7 @@ class DriveController {
         client,
         storage: localDriveStorage,
         onStateChange: (status, detail) => this.setState(status, detail),
+        onClash: (info) => appJotaiStore.set(driveClashAtom, info),
       });
     }
     return this.sync;
@@ -115,6 +116,15 @@ class DriveController {
       await getAccessToken();
       this.signedIn = true;
       this.setState("idle");
+
+      // notice a file deleted or renamed in Drive before the first write
+      const adoption = await this.ensureSync().verifyAdoption();
+      if (adoption === "missing") {
+        this.notifier?.(
+          "The Drive file is gone, so a new one is being created",
+        );
+      }
+
       this.captureCurrentScene();
     } catch {
       this.signedIn = false;
@@ -133,6 +143,60 @@ class DriveController {
       this.setState("idle");
       // Q23: signing in starts mirroring immediately.
       this.captureCurrentScene();
+    } catch (error: any) {
+      this.setState("error", error?.message ?? String(error));
+    }
+  }
+
+  /**
+   * Resolve a clash: overwrite with ours, keep ours in a copy, or load theirs.
+   */
+  async resolveClash(choice: "mine" | "theirs" | "copy"): Promise<void> {
+    const sync = this.ensureSync();
+
+    if (choice === "theirs") {
+      const adopted = localDriveStorage.read();
+      if (!adopted) {
+        appJotaiStore.set(driveClashAtom, null);
+        return;
+      }
+
+      const content = await this.ensureClient().getSceneContent(adopted.fileId);
+      const digest = await digestContent(content);
+      const parsed = await loadSceneOrLibraryFromBlob(
+        new Blob([content], { type: DRIVE_SCENE_MIME_TYPE }),
+        null,
+        null,
+      );
+
+      if (parsed.type !== MIME_TYPES.excalidraw) {
+        throw new Error("That Drive file is not an Excalidraw scene");
+      }
+
+      this.sceneLoader?.({
+        elements: parsed.data.elements,
+        appState: parsed.data.appState as SceneLoadPayload["appState"],
+        files: parsed.data.files ?? {},
+        name: adopted.name.replace(/\.excalidraw$/i, ""),
+      });
+
+      sync.adoptRemote({
+        ...adopted,
+        contentDigest: digest,
+        ownsName: true,
+      });
+    } else {
+      await sync.resolveClash(choice);
+    }
+
+    appJotaiStore.set(driveClashAtom, null);
+  }
+
+  /** Delete the Drive copy and forget the adoption. */
+  async removeDriveCopy(): Promise<void> {
+    try {
+      await this.ensureSync().deleteAdopted();
+      this.setState("idle");
     } catch (error: any) {
       this.setState("error", error?.message ?? String(error));
     }

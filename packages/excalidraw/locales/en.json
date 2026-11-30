@@ -786,7 +786,21 @@
       "signOut": "Sign out",
       "syncNow": "Sync now",
       "rename": "Rename drawing…",
-      "open": "Open from Drive…"
+      "open": "Open from Drive…",
+      "remove": "Remove from Drive…"
+    },
+    "clash": {
+      "title": "This drawing changed in Google Drive",
+      "description": "“{{name}}” was updated elsewhere at {{time}}. Overwriting it would discard those changes.",
+      "keepMine": "Keep my version",
+      "openTheirs": "Open the Drive version",
+      "saveCopy": "Save mine as a copy"
+    },
+    "remove": {
+      "title": "Remove from Google Drive",
+      "description": "Deletes the copy in your Google Drive folder. The drawing itself stays in this browser.",
+      "confirm": "Delete from Drive",
+      "cancel": "Cancel"
     },
     "rename": {
       "title": "Rename drawing",

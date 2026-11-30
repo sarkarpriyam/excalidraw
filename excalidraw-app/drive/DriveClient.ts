@@ -284,6 +284,12 @@ export class GoogleDriveClient implements DriveClient {
     return response.text();
   }
 
+  async deleteFile(fileId: string): Promise<void> {
+    await this.request(`${DRIVE_API_BASE}/files/${fileId}`, {
+      method: "DELETE",
+    });
+  }
+
   /** Rename without touching content. */
   async renameFile({
     fileId,

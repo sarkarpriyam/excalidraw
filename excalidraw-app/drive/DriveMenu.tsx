@@ -64,6 +64,9 @@ export const DriveMenu = React.memo(() => {
               {t("drive.action.syncNow")}
             </MainMenu.Item>
             <MainMenu.Separator />
+            <MainMenu.Item onSelect={() => setDialog("remove")}>
+              {t("drive.action.remove")}
+            </MainMenu.Item>
             <MainMenu.Item onSelect={() => void driveController.signOut()}>
               {t("drive.action.signOut")}
             </MainMenu.Item>

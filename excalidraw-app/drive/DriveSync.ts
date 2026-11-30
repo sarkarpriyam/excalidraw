@@ -33,6 +33,14 @@ const sanitizeFileName = (name: string): string => {
 export const sceneFileName = (sceneName: string): string =>
   `${sanitizeFileName(sceneName)}.${DRIVE_SCENE_EXTENSION}`;
 
+/** What the user can do when the Drive copy changed underneath us. */
+export type ClashResolution = "mine" | "copy";
+
+export type ClashInfo = {
+  fileName: string;
+  remoteModifiedTime: string | null;
+};
+
 export type DriveSyncOptions = {
   client: DriveClient;
   storage: DriveStorage;
@@ -42,6 +50,8 @@ export type DriveSyncOptions = {
   digest?: (content: string) => string | Promise<string>;
   intervalMs?: number;
   onStateChange?: (state: DriveSyncState, detail?: string) => void;
+  /** Called when the Drive copy changed since we last wrote it. */
+  onClash?: (info: ClashInfo) => void;
 };
 
 /** What one flush decided to do, before touching the network. */
@@ -69,6 +79,13 @@ export class DriveSync {
   private folderId: string | null = null;
   /** Set when the adopted file vanished; the flush recreates it. */
   private remoteMissing = false;
+
+  /** Work held back until the user decides what to do about a clash. */
+  private pendingClash: {
+    content: string;
+    digest: string;
+    fileName: string;
+  } | null = null;
 
   /**
    * All network work runs through this chain. The throttle and the explicit
@@ -147,6 +164,12 @@ export class DriveSync {
     const snapshot = this.pending;
     this.pending = null;
     if (!snapshot) {
+      return;
+    }
+
+    if (this.pendingClash) {
+      // wait for the user to choose Keep mine / Open theirs / Save as copy
+      this.setState("clash");
       return;
     }
 
@@ -386,6 +409,44 @@ export class DriveSync {
     }
 
     if (plan.needsUpload) {
+      // preflight: has anyone else written this file since our last write?
+      if (record.modifiedTime) {
+        let remote;
+        try {
+          remote = await this.options.client.getFileRef(record.fileId);
+        } catch (error) {
+          if (!isDriveNotFound(error)) {
+            throw error;
+          }
+          remote = null;
+        }
+
+        if (remote?.trashed) {
+          return this.recreateAdopted(
+            plan.desiredName,
+            plan.content,
+            plan.digest,
+          );
+        }
+
+        if (
+          remote?.modifiedTime &&
+          remote.modifiedTime !== record.modifiedTime
+        ) {
+          this.pendingClash = {
+            content: plan.content,
+            digest: plan.digest,
+            fileName: record.name,
+          };
+          this.setState("clash");
+          this.options.onClash?.({
+            fileName: record.name,
+            remoteModifiedTime: remote.modifiedTime,
+          });
+          return record;
+        }
+      }
+
       try {
         const updated = await this.options.client.updateSceneFile({
           fileId: record.fileId,
@@ -476,6 +537,132 @@ export class DriveSync {
     };
   }
 
+  /**
+   * Check that the adopted file still exists, and refresh our idea of its name.
+   * Run at startup: without it a file deleted in Drive is only noticed on the
+   * next write, which reads as "nothing happens".
+   */
+  async verifyAdoption(): Promise<"none" | "ok" | "missing"> {
+    const adopted = this.options.storage.read();
+    if (!adopted) {
+      return "none";
+    }
+
+    try {
+      const remote = await this.options.client.getFileRef(adopted.fileId);
+
+      if (remote.trashed) {
+        return "missing";
+      }
+
+      this.options.storage.write({
+        ...adopted,
+        name: remote.name,
+        modifiedTime: remote.modifiedTime,
+        // a renamed file we did not rename ourselves stops being ours to name
+        ownsName:
+          remote.name === adopted.name
+            ? adopted.ownsName
+            : !!remote.writtenName && remote.writtenName === remote.name,
+      });
+
+      return "ok";
+    } catch (error) {
+      if (isDriveNotFound(error)) {
+        return "missing";
+      }
+      throw error;
+    }
+  }
+
+  /** Remove the Drive copy: delete the file and forget the adoption. */
+  async deleteAdopted(): Promise<void> {
+    const adopted = this.options.storage.read();
+
+    this.options.storage.write(null);
+    this.lastSeen = null;
+    this.remoteMissing = false;
+
+    if (!adopted) {
+      return;
+    }
+
+    try {
+      await this.options.client.deleteFile(adopted.fileId);
+    } catch (error) {
+      if (!isDriveNotFound(error)) {
+        throw error;
+      }
+    }
+  }
+
+  /**
+   * Resolve a clash.
+   *
+   * - `mine`: overwrite the Drive copy with local content.
+   * - `copy`: keep the Drive copy untouched and write ours to a new file, which
+   *   becomes the adopted one.
+   *
+   * "Open theirs" is the controller's job: it needs the scene loader, then calls
+   * `adoptRemote` so the record matches what was loaded.
+   */
+  async resolveClash(resolution: ClashResolution): Promise<void> {
+    const clash = this.pendingClash;
+    const adopted = this.options.storage.read();
+    if (!clash || !adopted) {
+      this.pendingClash = null;
+      return;
+    }
+
+    this.pendingClash = null;
+    this.setState("saving");
+
+    try {
+      if (resolution === "mine") {
+        const updated = await this.options.client.updateSceneFile({
+          fileId: adopted.fileId,
+          content: clash.content,
+        });
+        this.options.storage.write({
+          ...adopted,
+          fileId: updated.fileId,
+          name: updated.name ?? adopted.name,
+          modifiedTime: updated.modifiedTime,
+          contentDigest: clash.digest,
+        });
+        this.setState("saved");
+        return;
+      }
+
+      const stamp = new Date().toISOString().slice(0, 16).replace("T", " ");
+      const copyName = clash.fileName.replace(
+        /\.excalidraw$/i,
+        ` (conflict ${stamp}).excalidraw`,
+      );
+      const created = await this.recreateAdopted(
+        copyName,
+        clash.content,
+        clash.digest,
+      );
+      this.options.storage.write(created);
+      this.setState("saved");
+    } catch (error: any) {
+      this.setState("error", error?.message ?? String(error));
+    }
+  }
+
+  /** Adopt a file the user chose to open from Drive (clash resolution). */
+  adoptRemote(record: AdoptedFile): void {
+    this.pendingClash = null;
+    this.lastSeen = null;
+    this.options.storage.write(record);
+    this.setState("saved");
+  }
+
+  hasPendingClash(): boolean {
+    return this.pendingClash !== null;
+  }
+
   /** True when there is work the throttle has not pushed yet. */
   hasPendingWork(): boolean {
     return this.pending !== null || this.timer !== null || this.inFlight;
@@ -492,6 +679,7 @@ export class DriveSync {
     }
     this.timer = null;
     this.pending = null;
+    this.pendingClash = null;
     this.lastSeen = null;
     this.inFlight = false;
     this.rerunRequested = false;

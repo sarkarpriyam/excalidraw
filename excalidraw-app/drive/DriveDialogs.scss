@@ -14,6 +14,12 @@
     margin-top: 0.25rem;
   }
 
+  &__actions--stacked {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+  }
+
   &__secondary {
     background: none;
     border: none;

@@ -1,5 +1,6 @@
 import { atom } from "../app-jotai";
 
+import type { ClashInfo } from "./DriveSync";
 import type { DriveSyncState } from "./types";
 
 export type DriveUiState = {
@@ -16,4 +17,7 @@ export const driveUiStateAtom = atom<DriveUiState>({
 
 /** Which Drive dialog is open, if any. Hosted at app level so it survives the
  * menu closing. */
-export const driveDialogAtom = atom<"rename" | "open" | null>(null);
+export const driveDialogAtom = atom<"rename" | "open" | "remove" | null>(null);
+
+/** Set when the Drive copy changed underneath the app and needs a decision. */
+export const driveClashAtom = atom<ClashInfo | null>(null);

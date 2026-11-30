@@ -83,6 +83,9 @@ export interface DriveClient {
 
   /** Raw `.excalidraw` JSON of one file. */
   getSceneContent(fileId: string): Promise<string>;
+
+  /** Permanently delete a file (the user asked to remove the Drive copy). */
+  deleteFile(fileId: string): Promise<void>;
 }
 
 /** What the host app needs to install a scene opened from Drive. */
@@ -111,4 +114,5 @@ export type DriveSyncState =
   | "idle"
   | "saving"
   | "saved"
+  | "clash"
   | "error";

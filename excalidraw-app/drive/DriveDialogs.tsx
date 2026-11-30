@@ -9,7 +9,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useAtom } from "../app-jotai";
 
 import { driveController } from "./driveController";
-import { driveDialogAtom } from "./DriveState";
+import { driveClashAtom, driveDialogAtom } from "./DriveState";
 
 import "./DriveDialogs.scss";
 
@@ -281,9 +281,130 @@ const OpenDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   );
 };
 
+const RemoveDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+  const { t } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const remove = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await driveController.removeDriveCopy();
+      onClose();
+    } catch (reason: any) {
+      setError(reason?.message ?? t("drive.open.openFailed"));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      onCloseRequest={onClose}
+      title={t("drive.remove.title")}
+      size="small"
+    >
+      <div className="drive-dialog">
+        <p>{t("drive.remove.description")}</p>
+        {error && (
+          <p className="drive-dialog__error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="drive-dialog__actions">
+          <FilledButton
+            label={t("drive.remove.confirm")}
+            onClick={() => void remove()}
+            size="medium"
+          />
+          <button
+            type="button"
+            className="drive-dialog__secondary"
+            onClick={onClose}
+            disabled={busy}
+          >
+            {t("drive.remove.cancel")}
+          </button>
+        </div>
+      </div>
+    </Dialog>
+  );
+};
+
+/**
+ * The clash dialog: the Drive copy changed since our last write, so overwriting
+ * it would discard someone else's work. The user picks.
+ */
+const ClashDialog: React.FC<{
+  info: { fileName: string; remoteModifiedTime: string | null };
+  onDone: () => void;
+}> = ({ info, onDone }) => {
+  const { t, langCode } = useI18n();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const choose = async (choice: "mine" | "theirs" | "copy") => {
+    setBusy(choice);
+    setError(null);
+    try {
+      await driveController.resolveClash(choice);
+      onDone();
+    } catch (reason: any) {
+      setError(reason?.message ?? t("drive.open.openFailed"));
+      setBusy(null);
+    }
+  };
+
+  return (
+    <Dialog onCloseRequest={onDone} title={t("drive.clash.title")} size="small">
+      <div className="drive-dialog">
+        <p>
+          {t("drive.clash.description", {
+            name: info.fileName,
+            time: formatTimestamp(info.remoteModifiedTime, langCode),
+          })}
+        </p>
+        {error && (
+          <p className="drive-dialog__error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="drive-dialog__actions drive-dialog__actions--stacked">
+          <FilledButton
+            label={t("drive.clash.keepMine")}
+            onClick={() => void choose("mine")}
+            size="medium"
+          />
+          <button
+            type="button"
+            className="drive-dialog__secondary"
+            onClick={() => void choose("theirs")}
+            disabled={busy !== null}
+          >
+            {t("drive.clash.openTheirs")}
+          </button>
+          <button
+            type="button"
+            className="drive-dialog__secondary"
+            onClick={() => void choose("copy")}
+            disabled={busy !== null}
+          >
+            {t("drive.clash.saveCopy")}
+          </button>
+        </div>
+      </div>
+    </Dialog>
+  );
+};
+
 /** Mounts whichever Drive dialog is open. Rendered by the host app. */
 export const DriveDialogs = React.memo(() => {
   const [dialog, setDialog] = useAtom(driveDialogAtom);
+  const [clash, setClash] = useAtom(driveClashAtom);
+
+  if (clash) {
+    return <ClashDialog info={clash} onDone={() => setClash(null)} />;
+  }
 
   if (!dialog) {
     return null;
@@ -293,6 +414,10 @@ export const DriveDialogs = React.memo(() => {
 
   if (dialog === "rename") {
     return <RenameDialog onClose={close} />;
+  }
+
+  if (dialog === "remove") {
+    return <RemoveDialog onClose={close} />;
   }
 
   return <OpenDialog onClose={close} />;
