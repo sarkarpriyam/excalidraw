@@ -1,22 +1,39 @@
 import { DRIVE_STORAGE_KEY } from "./constants";
 
-import type { DriveFileRef, DriveStorage } from "./types";
+import type { AdoptedFile, DriveStorage } from "./types";
 
-const isValidRecord = (value: unknown): value is DriveFileRef => {
+/**
+ * Records written before this schema existed only carry the file ref, so the
+ * new fields are defaulted rather than rejected: a missing digest costs one
+ * redundant upload, and a missing `ownsName` keeps the old rename behaviour.
+ */
+const parseRecord = (value: unknown): AdoptedFile | null => {
   if (!value || typeof value !== "object") {
-    return false;
+    return null;
   }
+
   const record = value as Record<string, unknown>;
-  return (
-    typeof record.fileId === "string" &&
-    record.fileId.length > 0 &&
-    typeof record.name === "string" &&
-    (record.modifiedTime === null || typeof record.modifiedTime === "string")
-  );
+  if (
+    typeof record.fileId !== "string" ||
+    record.fileId.length === 0 ||
+    typeof record.name !== "string" ||
+    (record.modifiedTime !== null && typeof record.modifiedTime !== "string")
+  ) {
+    return null;
+  }
+
+  return {
+    fileId: record.fileId,
+    name: record.name,
+    modifiedTime: (record.modifiedTime as string | null) ?? null,
+    contentDigest:
+      typeof record.contentDigest === "string" ? record.contentDigest : null,
+    ownsName: record.ownsName !== false,
+  };
 };
 
 /**
- * The adopted file id lives beside the scene keys in localStorage.
+ * The adopted file record lives beside the scene keys in localStorage.
  *
  * Consequence, by design: clearing browser data orphans the Drive file and the
  * next save creates a new one. That is recoverable via "Open from Drive…", and
@@ -30,8 +47,7 @@ export const localDriveStorage: DriveStorage = {
       if (!raw) {
         return null;
       }
-      const parsed = JSON.parse(raw);
-      return isValidRecord(parsed) ? parsed : null;
+      return parseRecord(JSON.parse(raw));
     } catch {
       return null;
     }
@@ -53,12 +69,12 @@ export const localDriveStorage: DriveStorage = {
 };
 
 export const createMemoryDriveStorage = (
-  initial: DriveFileRef | null = null,
-): DriveStorage & { current: DriveFileRef | null } => {
+  initial: AdoptedFile | null = null,
+): DriveStorage & { current: AdoptedFile | null } => {
   const storage = {
     current: initial,
     read: () => storage.current,
-    write: (record: DriveFileRef | null) => {
+    write: (record: AdoptedFile | null) => {
       storage.current = record;
     },
   };

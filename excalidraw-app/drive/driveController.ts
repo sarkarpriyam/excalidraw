@@ -71,6 +71,13 @@ class DriveController {
       return;
     }
 
+    // Nothing to sync without an adopted file, and a silent request that Google
+    // refuses logs a blocked-popup error in the console. Skip both.
+    if (!localDriveStorage.read()) {
+      this.setState("signed-out");
+      return;
+    }
+
     try {
       await requestToken({ silent: true });
       this.signedIn = true;

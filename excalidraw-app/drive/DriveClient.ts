@@ -24,6 +24,10 @@ const parseFileRef = (data: any): DriveFileRef => ({
   fileId: data.id,
   name: data.name,
   modifiedTime: data.modifiedTime ?? null,
+  writtenName:
+    typeof data.appProperties?.excalidrawName === "string"
+      ? data.appProperties.excalidrawName
+      : null,
 });
 
 /** Byte length without decoding; `content.length` would undercount UTF-8. */
@@ -107,7 +111,7 @@ export class GoogleDriveClient implements DriveClient {
    * Field mask used everywhere: we only ever need identity, display name and
    * the concurrency token (`modifiedTime`).
    */
-  private static readonly FIELDS = "id,name,modifiedTime";
+  private static readonly FIELDS = "id,name,modifiedTime,appProperties";
 
   async findOrCreateFolder(name: string): Promise<string> {
     const query = [
@@ -144,6 +148,7 @@ export class GoogleDriveClient implements DriveClient {
       name,
       mimeType: DRIVE_SCENE_MIME_TYPE,
       parents: [folderId],
+      appProperties: { excalidrawName: name },
     };
 
     if (byteLength(content) > DRIVE_RESUMABLE_THRESHOLD_BYTES) {
@@ -188,6 +193,43 @@ export class GoogleDriveClient implements DriveClient {
         method: "PATCH",
         headers: { "Content-Type": DRIVE_SCENE_MIME_TYPE },
         body: content,
+      },
+    );
+
+    return parseFileRef(result);
+  }
+
+  /** Metadata only. The rename guard uses this to spot an out-of-band rename. */
+  async getFileRef(fileId: string): Promise<DriveFileRef> {
+    const result = await this.request(
+      `${DRIVE_API_BASE}/files/${fileId}?fields=${encodeURIComponent(
+        GoogleDriveClient.FIELDS,
+      )}`,
+      { method: "GET" },
+    );
+
+    return parseFileRef(result);
+  }
+
+  /** Rename without touching content. */
+  async renameFile({
+    fileId,
+    name,
+  }: {
+    fileId: string;
+    name: string;
+  }): Promise<DriveFileRef> {
+    const result = await this.request(
+      `${DRIVE_API_BASE}/files/${fileId}?fields=${encodeURIComponent(
+        GoogleDriveClient.FIELDS,
+      )}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json; charset=UTF-8" },
+        body: JSON.stringify({
+          name,
+          appProperties: { excalidrawName: name },
+        }),
       },
     );
 
