@@ -32,8 +32,6 @@ export const DRIVE_RESUMABLE_THRESHOLD_BYTES = 5 * 1024 * 1024;
  */
 export const DRIVE_SYNC_INTERVAL_MS = 20_000;
 
-export const DRIVE_GIS_SCRIPT_URL = "https://accounts.google.com/gsi/client";
-
 /** How many files the "Open from Drive…" list shows per page. */
 export const DRIVE_FILES_PAGE_SIZE = 5;
 

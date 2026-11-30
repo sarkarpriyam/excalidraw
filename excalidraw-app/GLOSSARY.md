@@ -22,4 +22,6 @@ The `excalidraw-app` package: the web application around the `@excalidraw/excali
 
 **Mirror**: Keeping the **Adopted file** equal to the **Local scene** without the user asking each time. _Avoid_: sync (too vague), backup, upload
 
+**Drive session**: The server-held grant for one Google account, sealed into an HttpOnly cookie, from which short-lived access tokens are minted. _Avoid_: login, token, credentials
+
 **Clash**: A **Scene file** whose Drive copy changed since this browser last wrote it, so overwriting it would discard someone else's work. _Avoid_: conflict, collision, race

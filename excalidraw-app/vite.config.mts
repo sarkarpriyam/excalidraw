@@ -4,6 +4,8 @@ import react from "@vitejs/plugin-react";
 import svgrPlugin from "vite-plugin-svgr";
 import { ViteEjsPlugin } from "vite-plugin-ejs";
 import { VitePWA } from "vite-plugin-pwa";
+
+import { devDriveApi } from "./dev-drive-api";
 import checker from "vite-plugin-checker";
 import { createHtmlPlugin } from "vite-plugin-html";
 import Sitemap from "vite-plugin-sitemap";
@@ -139,6 +141,8 @@ const lazyChunksPlugin = (
 export default defineConfig(({ mode }) => {
   // To load .env variables
   const envVars = loadEnv(mode, `../`);
+  // the Drive auth handlers need unprefixed server secrets during `yarn start`
+  const serverEnv = loadEnv(mode, `../`, "");
   // mermaid (+ its many deps & per-diagram chunks) is lazy-loaded and large,
   // so we don't precache it (the app caches it once the TTD dialog is opened,
   // see `cacheMermaidChunks`). Populated at build time by `lazyChunksPlugin`.
@@ -272,6 +276,17 @@ export default defineConfig(({ mode }) => {
       assetsInlineLimit: 0,
     },
     plugins: [
+      // serves api/drive/* during `yarn start`; on Vercel they are functions
+      devDriveApi({
+        GOOGLE_CLIENT_ID:
+          serverEnv.GOOGLE_CLIENT_ID ??
+          serverEnv.VITE_APP_GOOGLE_CLIENT_ID ??
+          "",
+        GOOGLE_CLIENT_SECRET: serverEnv.GOOGLE_CLIENT_SECRET ?? "",
+        DRIVE_SESSION_SECRET: serverEnv.DRIVE_SESSION_SECRET ?? "",
+        DRIVE_APP_ORIGIN: serverEnv.DRIVE_APP_ORIGIN ?? "",
+        DRIVE_REDIRECT_URI: serverEnv.DRIVE_REDIRECT_URI ?? "",
+      }),
       Sitemap({
         hostname: "https://excalidraw.com",
         outDir: "build",

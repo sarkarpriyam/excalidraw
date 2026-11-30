@@ -1,193 +1,153 @@
-import { DRIVE_GIS_SCRIPT_URL, DRIVE_SCOPE } from "./constants";
-
 /**
- * Browser-only Google Identity Services token flow.
+ * Google Drive auth for the browser.
  *
- * There is no client secret and no token endpoint: a "Web application" OAuth
- * client secret shipped in a static bundle is not a secret. The cost is that we
- * never receive a refresh token, so:
- *   - a token lives ~1 hour,
- *   - a silent re-auth is attempted on load, and may legitimately fail,
- *   - nothing syncs while the browser is closed.
- * See excalidraw-app/docs/adr/0001-drive-mirror.md before changing this.
+ * The browser never sees a refresh token or a client secret. It opens a popup
+ * to `/api/drive/auth/start`; the server finishes the OAuth code flow and seals
+ * the refresh token into an HttpOnly cookie. From then on the app asks
+ * `/api/drive/token` for short-lived access tokens, so reloading the page (or
+ * leaving it idle past the token's hour) logs nobody out.
+ *
+ * See docs/adr/0002-drive-refresh-tokens.md.
  */
 
-type TokenResponse = {
-  access_token?: string;
-  expires_in?: number | string;
-  error?: string;
-  error_description?: string;
-};
+const AUTH_BASE = "/api/drive";
 
-type TokenClient = {
-  requestAccessToken: (overrides?: { prompt?: string }) => void;
-};
+type TokenPayload = { accessToken: string; expiresAt: number };
 
-type OAuth2Api = {
-  initTokenClient: (config: {
-    client_id: string;
-    scope: string;
-    callback: (response: TokenResponse) => void;
-    error_callback?: (error: { type?: string; message?: string }) => void;
-  }) => TokenClient;
-  revoke: (token: string, done?: () => void) => void;
-};
-
-type GoogleIdentity = {
-  accounts: { oauth2: OAuth2Api };
-};
-
-const getClientId = (): string =>
-  (import.meta.env.VITE_APP_GOOGLE_CLIENT_ID as string | undefined)?.trim() ??
-  "";
-
-export const isDriveConfigured = (): boolean => !!getClientId();
-
-// ---------------------------------------------------------------------------
-// script loading
-
-let gisPromise: Promise<GoogleIdentity> | null = null;
-
-const loadGoogleIdentity = (): Promise<GoogleIdentity> => {
-  if (gisPromise) {
-    return gisPromise;
-  }
-
-  gisPromise = new Promise<GoogleIdentity>((resolve, reject) => {
-    const existing = (window as any).google as GoogleIdentity | undefined;
-    if (existing?.accounts?.oauth2) {
-      resolve(existing);
-      return;
-    }
-
-    const script = document.createElement("script");
-    script.src = DRIVE_GIS_SCRIPT_URL;
-    script.async = true;
-    script.defer = true;
-    script.onload = () => {
-      const loaded = (window as any).google as GoogleIdentity | undefined;
-      if (loaded?.accounts?.oauth2) {
-        resolve(loaded);
-      } else {
-        reject(new Error("Google Identity Services loaded but is unavailable"));
-      }
-    };
-    script.onerror = () => {
-      // allow a later retry instead of caching the failure forever
-      gisPromise = null;
-      reject(new Error("Failed to load Google Identity Services"));
-    };
-    document.head.appendChild(script);
-  });
-
-  return gisPromise;
-};
-
-// ---------------------------------------------------------------------------
-// token cache (memory only, on purpose)
-
-let cached: { token: string; expiresAt: number } | null = null;
-
-/** Margin so we never hand out a token that dies mid-request. */
+/** Margin so a token never expires mid-request. */
 const EXPIRY_MARGIN_MS = 60_000;
 
-const TOKEN_REQUEST_TIMEOUT_MS = 120_000;
+const POPUP_TIMEOUT_MS = 5 * 60 * 1000;
 
-export const getCachedToken = (): string | null => {
-  if (cached && cached.expiresAt - EXPIRY_MARGIN_MS > Date.now()) {
-    return cached.token;
-  }
-  return null;
-};
+let cached: TokenPayload | null = null;
+let inFlight: Promise<string> | null = null;
+
+export const isDriveConfigured = (): boolean =>
+  import.meta.env.VITE_APP_DRIVE_ENABLED === "true";
 
 export const clearCachedToken = () => {
   cached = null;
 };
 
-/**
- * Request an access token.
- *
- * `silent` uses `prompt: ""`, which Google honours without showing UI when the
- * user has already granted the scope in this browser session and still has a
- * Google session. It can fail, which is a normal state, not an error.
- */
-export const requestToken = async ({
-  silent,
-}: {
-  silent: boolean;
-}): Promise<string> => {
-  const clientId = getClientId();
-  if (!clientId) {
-    throw new Error("Google Drive is not configured (missing client id)");
+const isFresh = (token: TokenPayload | null): token is TokenPayload =>
+  !!token && token.expiresAt - EXPIRY_MARGIN_MS > Date.now();
+
+const fetchToken = async (): Promise<TokenPayload> => {
+  const response = await fetch(`${AUTH_BASE}/token`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { Accept: "application/json" },
+  });
+
+  if (response.status === 401) {
+    throw Object.assign(new Error("Signed out of Google Drive"), {
+      code: "signed_out",
+    });
   }
 
-  const google = await loadGoogleIdentity();
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || !payload?.accessToken) {
+    throw new Error(payload?.message ?? "Could not get a Google Drive token");
+  }
 
-  return new Promise<string>((resolve, reject) => {
-    let settled = false;
-
-    const finish = (fn: () => void) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timeout);
-      fn();
-    };
-
-    const timeout = setTimeout(() => {
-      finish(() =>
-        reject(new Error("Google sign-in timed out before it was completed")),
-      );
-    }, TOKEN_REQUEST_TIMEOUT_MS);
-
-    const client = google.accounts.oauth2.initTokenClient({
-      client_id: clientId,
-      scope: DRIVE_SCOPE,
-      callback: (response) => {
-        if (response.access_token) {
-          const expiresIn = Number(response.expires_in ?? 3600);
-          cached = {
-            token: response.access_token,
-            expiresAt: Date.now() + expiresIn * 1000,
-          };
-          finish(() => resolve(response.access_token!));
-          return;
-        }
-        finish(() =>
-          reject(
-            new Error(
-              response.error_description ||
-                response.error ||
-                "Google did not return an access token",
-            ),
-          ),
-        );
-      },
-      error_callback: (error) => {
-        finish(() =>
-          reject(
-            new Error(error?.message || error?.type || "Google sign-in failed"),
-          ),
-        );
-      },
-    });
-
-    client.requestAccessToken(silent ? { prompt: "" } : undefined);
-  });
+  return payload as TokenPayload;
 };
 
-/** Best-effort revoke so the grant does not linger on the Google side. */
-export const revokeToken = async (): Promise<void> => {
-  const token = cached?.token;
-  clearCachedToken();
-  if (!token) {
+/** Access token, refreshed transparently when the cached one ages out. */
+export const getAccessToken = async (): Promise<string> => {
+  if (isFresh(cached)) {
+    return cached!.accessToken;
+  }
+
+  // collapse concurrent callers (e.g. four parallel Drive requests) into one
+  if (!inFlight) {
+    inFlight = fetchToken()
+      .then((payload) => {
+        cached = payload;
+        return payload.accessToken;
+      })
+      .finally(() => {
+        inFlight = null;
+      });
+  }
+
+  return inFlight;
+};
+
+export const hasSession = async (): Promise<boolean> => {
+  try {
+    const response = await fetch(`${AUTH_BASE}/status`, {
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    });
+    const payload = await response.json();
+    return !!payload?.signedIn;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Sign in via a popup, so the current scene and URL survive. If the popup is
+ * blocked, fall back to a full redirect.
+ */
+export const signIn = async (): Promise<void> => {
+  const popup = window.open(
+    `${AUTH_BASE}/auth/start`,
+    "excalidraw-drive-auth",
+    "width=520,height=640",
+  );
+
+  if (!popup) {
+    window.location.href = `${AUTH_BASE}/auth/start?mode=redirect`;
     return;
   }
+
+  const popupWindow = popup;
+
+  const completed = await new Promise<boolean>((resolve) => {
+    const timeout = window.setTimeout(() => finish(false), POPUP_TIMEOUT_MS);
+
+    function onMessage(event: MessageEvent) {
+      if (
+        event.origin === window.location.origin &&
+        event.data?.type === "excalidraw-drive-auth"
+      ) {
+        finish(!!event.data.ok);
+      }
+    }
+
+    function finish(ok: boolean) {
+      window.clearTimeout(timeout);
+      window.removeEventListener("message", onMessage);
+      try {
+        popupWindow.close();
+      } catch {
+        // popup may already be closed
+      }
+      resolve(ok);
+    }
+
+    window.addEventListener("message", onMessage);
+  });
+
+  if (!completed) {
+    throw new Error("Google sign-in was cancelled or failed");
+  }
+
+  clearCachedToken();
+  await getAccessToken();
+};
+
+export const signOut = async (): Promise<void> => {
+  clearCachedToken();
   try {
-    const google = await loadGoogleIdentity();
-    google.accounts.oauth2.revoke(token);
+    await fetch(`${AUTH_BASE}/signout`, {
+      method: "POST",
+      credentials: "same-origin",
+    });
   } catch {
-    // revoking is a courtesy; a failure must not block sign-out
+    // the cookie is HttpOnly: if the call fails we cannot clear it client-side,
+    // but the next /token call will surface the real state
   }
 };

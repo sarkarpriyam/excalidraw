@@ -6,10 +6,12 @@ import { appJotaiStore } from "../app-jotai";
 import { DRIVE_SCENE_MIME_TYPE } from "./constants";
 import { GoogleDriveClient } from "./DriveClient";
 import {
-  getCachedToken,
+  clearCachedToken,
+  getAccessToken,
+  hasSession,
   isDriveConfigured,
-  requestToken,
-  revokeToken,
+  signIn as authSignIn,
+  signOut as authSignOut,
 } from "./DriveAuth";
 import { driveUiStateAtom } from "./DriveState";
 import { localDriveStorage } from "./DriveStorage";
@@ -58,13 +60,9 @@ class DriveController {
 
   private ensureClient(): GoogleDriveClient {
     if (!this.client) {
-      this.client = new GoogleDriveClient(async () => {
-        const token = getCachedToken();
-        if (!token) {
-          throw new Error("Signed out of Google Drive");
-        }
-        return token;
-      });
+      // the cookie-backed session mints a new access token on demand, so a
+      // long session no longer goes dark after the token's first hour
+      this.client = new GoogleDriveClient(() => getAccessToken());
     }
     return this.client;
   }
@@ -83,23 +81,26 @@ class DriveController {
   }
 
   /**
-   * Called once on startup: never without a user gesture, never with UI. A
-   * failure is the normal signed-out state (Q14).
+   * Called once on startup. With the server-held session this needs no user
+   * gesture and shows no UI — it is the fix for "signed out on every reload".
    */
   async tryRestoreSession() {
-    if (!this.isConfigured || this.signedIn || getCachedToken()) {
+    if (!this.isConfigured || this.signedIn) {
       return;
     }
 
-    // Nothing to sync without an adopted file, and a silent request that Google
-    // refuses logs a blocked-popup error in the console. Skip both.
+    // nothing to sync without an adopted file: skip the round trip
     if (!localDriveStorage.read()) {
       this.setState("signed-out");
       return;
     }
 
     try {
-      await requestToken({ silent: true });
+      if (!(await hasSession())) {
+        this.setState("signed-out");
+        return;
+      }
+      await getAccessToken();
       this.signedIn = true;
       this.setState("idle");
       this.captureCurrentScene();
@@ -115,7 +116,7 @@ class DriveController {
     }
 
     try {
-      await requestToken({ silent: false });
+      await authSignIn();
       this.signedIn = true;
       this.setState("idle");
       // Q23: signing in starts mirroring immediately.
@@ -126,7 +127,8 @@ class DriveController {
   }
 
   async signOut() {
-    await revokeToken();
+    await authSignOut();
+    clearCachedToken();
     this.signedIn = false;
     // Q19: the adopted file mapping survives sign-out.
     this.sync?.resetSessionState();
