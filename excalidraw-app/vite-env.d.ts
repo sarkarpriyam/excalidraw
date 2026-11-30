@@ -17,6 +17,10 @@ interface ImportMetaEnv {
 
   VITE_APP_FIREBASE_CONFIG: string;
 
+  // Google OAuth client id (Web application type) enabling the Drive mirror.
+  // Empty/absent hides the feature entirely.
+  VITE_APP_GOOGLE_CLIENT_ID: string;
+
   // whether to disable live reload / HMR. Usuaully what you want to do when
   // debugging Service Workers.
   VITE_APP_DEV_DISABLE_LIVE_RELOAD: string;

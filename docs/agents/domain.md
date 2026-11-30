@@ -2,8 +2,7 @@
 
 How the engineering skills should consume this repo's domain documentation when exploring the codebase.
 
-This is a **multi-context** repo: one context per package / app. The root `GLOSSARY-MAP.md` points at one
-`GLOSSARY.md` per context.
+This is a **multi-context** repo: one context per package / app. The root `GLOSSARY-MAP.md` points at one `GLOSSARY.md` per context.
 
 ## Before exploring, read these
 
@@ -13,16 +12,16 @@ This is a **multi-context** repo: one context per package / app. The root `GLOSS
 
 Contexts:
 
-| Context                   | Path                             |
-| ------------------------- | -------------------------------- |
-| core editor library       | `packages/excalidraw/`           |
-| elements & scene logic    | `packages/element/`              |
-| shared constants/helpers  | `packages/common/`               |
-| geometry & math           | `packages/math/`                 |
-| import/export & utilities | `packages/utils/`                |
-| hosted web application    | `excalidraw-app/`                |
-| fractional indexing       | `packages/fractional-indexing/`  |
-| laser pointer geometry    | `packages/laser-pointer/`        |
+| Context                   | Path                            |
+| ------------------------- | ------------------------------- |
+| core editor library       | `packages/excalidraw/`          |
+| elements & scene logic    | `packages/element/`             |
+| shared constants/helpers  | `packages/common/`              |
+| geometry & math           | `packages/math/`                |
+| import/export & utilities | `packages/utils/`               |
+| hosted web application    | `excalidraw-app/`               |
+| fractional indexing       | `packages/fractional-indexing/` |
+| laser pointer geometry    | `packages/laser-pointer/`       |
 
 If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
 

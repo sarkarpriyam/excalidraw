@@ -779,6 +779,22 @@
     "itemNotAvailable": "Command is not available...",
     "shortcutHint": "For Command palette, use {{shortcut}}"
   },
+  "drive": {
+    "title": "Sync with Google Drive",
+    "action": {
+      "signIn": "Sign in with Google",
+      "signOut": "Sign out",
+      "syncNow": "Sync now"
+    },
+    "status": {
+      "signedOut": "Not signed in",
+      "idle": "Ready",
+      "saving": "Syncing…",
+      "saved": "Synced {{time}}",
+      "savedNoTime": "Synced",
+      "error": "Sync failed"
+    }
+  },
   "keys": {
     "ctrl": "Ctrl",
     "option": "Option",

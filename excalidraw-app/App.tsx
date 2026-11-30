@@ -124,6 +124,7 @@ import {
 } from "./data/localStorage";
 
 import { loadFilesFromFirebase } from "./data/firebase";
+import { driveController } from "./drive/driveController";
 import {
   LibraryIndexedDBAdapter,
   LibraryLocalStorageMigrationAdapter,
@@ -668,6 +669,8 @@ const ExcalidrawWrapper = () => {
     const visibilityChange = (event: FocusEvent | Event) => {
       if (event.type === EVENT.BLUR || document.hidden) {
         LocalData.flushSave();
+        // push pending Drive work instead of waiting out the 20s throttle
+        void driveController.flush();
       }
       if (
         event.type === EVENT.VISIBILITY_CHANGE ||
@@ -720,6 +723,29 @@ const ExcalidrawWrapper = () => {
     };
   }, [excalidrawAPI]);
 
+  useEffect(() => {
+    driveController.setCollaborating(isCollaborating);
+  }, [isCollaborating]);
+
+  useEffect(() => {
+    if (!excalidrawAPI) {
+      return;
+    }
+    // lets the controller push the current scene after a sign-in, without
+    // reaching into the editor itself
+    driveController.setSnapshotProvider(() => ({
+      name: excalidrawAPI.getName(),
+      elements: excalidrawAPI.getSceneElements(),
+      appState: excalidrawAPI.getAppState(),
+      files: excalidrawAPI.getFiles(),
+    }));
+  }, [excalidrawAPI]);
+
+  useEffect(() => {
+    // Silent re-auth attempt (Q14). No UI, no user gesture; failure is normal.
+    void driveController.tryRestoreSession();
+  }, []);
+
   const onChange = (
     elements: readonly OrderedExcalidrawElement[],
     appState: AppState,
@@ -728,6 +754,10 @@ const ExcalidrawWrapper = () => {
     if (collabAPI?.isCollaborating()) {
       collabAPI.syncElements(elements);
     }
+
+    // mirror the scene into Drive when the user is signed in and not in a
+    // collaboration room (DriveSync throttles; this call is cheap)
+    driveController.onChange(elements, appState, files);
 
     // this check is redundant, but since this is a hot path, it's best
     // not to evaludate the nested expression every time

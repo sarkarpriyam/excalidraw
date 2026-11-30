@@ -1,0 +1,256 @@
+import {
+  DRIVE_API_BASE,
+  DRIVE_FOLDER_MIME_TYPE,
+  DRIVE_RESUMABLE_THRESHOLD_BYTES,
+  DRIVE_SCENE_MIME_TYPE,
+  DRIVE_UPLOAD_BASE,
+} from "./constants";
+
+import type { DriveClient, DriveFileRef, SceneFileContent } from "./types";
+
+type TokenProvider = () => Promise<string> | string;
+
+class DriveRequestError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = "DriveRequestError";
+  }
+}
+
+const escapeQueryValue = (value: string) =>
+  value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+
+const parseFileRef = (data: any): DriveFileRef => ({
+  fileId: data.id,
+  name: data.name,
+  modifiedTime: data.modifiedTime ?? null,
+});
+
+/** Byte length without decoding; `content.length` would undercount UTF-8. */
+const byteLength = (content: string) => new Blob([content]).size;
+
+const createBoundary = () =>
+  `excalidraw-drive-${Math.random().toString(36).slice(2)}${Date.now().toString(
+    36,
+  )}`;
+
+const buildMultipartBody = (
+  metadata: Record<string, unknown>,
+  content: string,
+): { body: Blob; contentType: string } => {
+  const boundary = createBoundary();
+  const body = new Blob([
+    `--${boundary}\r\n`,
+    "Content-Type: application/json; charset=UTF-8\r\n\r\n",
+    JSON.stringify(metadata),
+    "\r\n",
+    `--${boundary}\r\n`,
+    `Content-Type: ${DRIVE_SCENE_MIME_TYPE}\r\n\r\n`,
+    content,
+    "\r\n",
+    `--${boundary}--`,
+  ]);
+
+  return {
+    body,
+    contentType: `multipart/related; boundary=${boundary}`,
+  };
+};
+
+/**
+ * Google Drive REST client.
+ *
+ * Two upload shapes are needed because Drive rejects simple/multipart uploads
+ * above 5 MiB, and a scene with inlined images routinely exceeds that:
+ *   - multipart  -> metadata + content in one request (small scenes)
+ *   - resumable  -> initiate, then PUT the bytes (large scenes)
+ * Both are implemented here so callers never think about the threshold.
+ */
+export class GoogleDriveClient implements DriveClient {
+  constructor(private readonly getToken: TokenProvider) {}
+
+  private async request(
+    url: string,
+    init: RequestInit,
+    { raw = false }: { raw?: boolean } = {},
+  ): Promise<any> {
+    const token = await this.getToken();
+    const response = await fetch(url, {
+      ...init,
+      headers: {
+        ...(init.headers as Record<string, string>),
+        Authorization: `Bearer ${token}`,
+      },
+    });
+
+    if (!response.ok) {
+      let detail = "";
+      try {
+        const payload = await response.json();
+        detail = payload?.error?.message ?? "";
+      } catch {
+        // non-JSON error body; status is all we have
+      }
+      throw new DriveRequestError(
+        detail || `Drive request failed (${response.status})`,
+        response.status,
+      );
+    }
+
+    if (raw) {
+      return response;
+    }
+    return response.json();
+  }
+
+  /**
+   * Field mask used everywhere: we only ever need identity, display name and
+   * the concurrency token (`modifiedTime`).
+   */
+  private static readonly FIELDS = "id,name,modifiedTime";
+
+  async findOrCreateFolder(name: string): Promise<string> {
+    const query = [
+      `name = '${escapeQueryValue(name)}'`,
+      `mimeType = '${DRIVE_FOLDER_MIME_TYPE}'`,
+      "trashed = false",
+    ].join(" and ");
+
+    const url = `${DRIVE_API_BASE}/files?q=${encodeURIComponent(
+      query,
+    )}&spaces=drive&fields=${encodeURIComponent("files(id,name)")}&pageSize=10`;
+
+    const found = await this.request(url, { method: "GET" });
+    const existing = found?.files?.[0]?.id;
+    if (existing) {
+      return existing;
+    }
+
+    const created = await this.request(`${DRIVE_API_BASE}/files?fields=id`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json; charset=UTF-8" },
+      body: JSON.stringify({ name, mimeType: DRIVE_FOLDER_MIME_TYPE }),
+    });
+
+    return created.id;
+  }
+
+  async createSceneFile({
+    name,
+    content,
+    folderId,
+  }: SceneFileContent & { folderId: string }): Promise<DriveFileRef> {
+    const metadata = {
+      name,
+      mimeType: DRIVE_SCENE_MIME_TYPE,
+      parents: [folderId],
+    };
+
+    if (byteLength(content) > DRIVE_RESUMABLE_THRESHOLD_BYTES) {
+      return this.resumableUpload({
+        url: `${DRIVE_UPLOAD_BASE}/files`,
+        metadata,
+        content,
+      });
+    }
+
+    const { body, contentType } = buildMultipartBody(metadata, content);
+    const result = await this.request(
+      `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=${encodeURIComponent(
+        GoogleDriveClient.FIELDS,
+      )}`,
+      { method: "POST", headers: { "Content-Type": contentType }, body },
+    );
+
+    return parseFileRef(result);
+  }
+
+  async updateSceneFile({
+    fileId,
+    content,
+  }: {
+    fileId: string;
+    content: string;
+  }): Promise<DriveFileRef> {
+    if (byteLength(content) > DRIVE_RESUMABLE_THRESHOLD_BYTES) {
+      return this.resumableUpload({
+        url: `${DRIVE_UPLOAD_BASE}/files/${fileId}`,
+        metadata: null,
+        content,
+      });
+    }
+
+    const result = await this.request(
+      `${DRIVE_UPLOAD_BASE}/files/${fileId}?uploadType=media&fields=${encodeURIComponent(
+        GoogleDriveClient.FIELDS,
+      )}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": DRIVE_SCENE_MIME_TYPE },
+        body: content,
+      },
+    );
+
+    return parseFileRef(result);
+  }
+
+  /**
+   * Initiate-then-PUT. The Location header of the initiate response is the
+   * upload session URL; Drive exposes it through CORS, so no proxy is needed.
+   */
+  private async resumableUpload({
+    url,
+    metadata,
+    content,
+  }: {
+    url: string;
+    metadata: Record<string, unknown> | null;
+    content: string;
+  }): Promise<DriveFileRef> {
+    const token = await this.getToken();
+    const initiate = await fetch(
+      `${url}?uploadType=resumable&fields=${encodeURIComponent(
+        GoogleDriveClient.FIELDS,
+      )}`,
+      {
+        method: metadata ? "POST" : "PATCH",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json; charset=UTF-8",
+          "X-Upload-Content-Type": DRIVE_SCENE_MIME_TYPE,
+        },
+        body: JSON.stringify(metadata ?? {}),
+      },
+    );
+
+    if (!initiate.ok) {
+      throw new DriveRequestError(
+        `Drive refused to start a resumable upload (${initiate.status})`,
+        initiate.status,
+      );
+    }
+
+    const sessionUrl = initiate.headers.get("Location");
+    if (!sessionUrl) {
+      throw new Error("Drive did not return an upload session URL");
+    }
+
+    const upload = await fetch(sessionUrl, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": DRIVE_SCENE_MIME_TYPE,
+      },
+      body: content,
+    });
+
+    if (!upload.ok) {
+      throw new DriveRequestError(
+        `Drive upload failed (${upload.status})`,
+        upload.status,
+      );
+    }
+
+    return parseFileRef(await upload.json());
+  }
+}

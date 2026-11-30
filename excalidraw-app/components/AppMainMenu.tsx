@@ -13,6 +13,8 @@ import type { Theme } from "@excalidraw/element/types";
 
 import { LanguageList } from "../app-language/LanguageList";
 import { isExcalidrawPlusSignedUser } from "../app_constants";
+import { driveController } from "../drive/driveController";
+import { DriveMenu } from "../drive/DriveMenu";
 
 import { saveDebugState } from "./DebugCanvas";
 
@@ -36,6 +38,7 @@ export const AppMainMenu: React.FC<{
           onSelect={() => props.onCollabDialogOpen()}
         />
       )}
+      {driveController.isConfigured && <DriveMenu />}
       <MainMenu.DefaultItems.CommandPalette className="highlighted" />
       <MainMenu.DefaultItems.SearchMenu />
       <MainMenu.DefaultItems.Help />
