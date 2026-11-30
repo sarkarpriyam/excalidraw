@@ -17,6 +17,8 @@ export type DriveFileRef = {
    * record) apart from a rename the user made in drive.google.com.
    */
   writtenName?: string | null;
+  /** Trashed files still answer metadata calls; treat them as gone. */
+  trashed?: boolean;
 };
 
 /**

@@ -50,8 +50,8 @@ const RenameDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     const name = value.trim();
     if (name && name !== appState.name) {
       actionManager.executeAction(actionChangeProjectName, "ui", name);
-      // rename now rather than after the 20s throttle
-      void driveController.syncNow();
+      // rename the Drive file immediately rather than after the 20s throttle
+      void driveController.renameSceneFile(name);
     }
     onClose();
   };

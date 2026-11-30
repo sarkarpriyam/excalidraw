@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { DriveRequestError } from "../../drive/DriveClient";
 import { createMemoryDriveStorage } from "../../drive/DriveStorage";
 import { DriveSync, sceneFileName } from "../../drive/DriveSync";
 
@@ -21,6 +22,8 @@ const snapshot = (overrides: Partial<SceneSnapshot> = {}): SceneSnapshot =>
   } as SceneSnapshot);
 
 const createFakeClient = (remoteName?: string) => {
+  let missing = false;
+  let trashed = false;
   const calls = {
     folders: 0,
     creates: [] as { name: string; folderId: string; content: string }[],
@@ -44,6 +47,8 @@ const createFakeClient = (remoteName?: string) => {
       calls.creates.push(args);
       currentName = args.name;
       writtenName = args.name;
+      // the new file exists again
+      missing = false;
       return {
         fileId: `file-${nextId++}`,
         name: args.name,
@@ -51,6 +56,9 @@ const createFakeClient = (remoteName?: string) => {
       };
     },
     async updateSceneFile({ fileId, content }) {
+      if (missing) {
+        throw new DriveRequestError("File not found", 404);
+      }
       calls.updates.push({ fileId, content });
       return {
         fileId,
@@ -59,6 +67,9 @@ const createFakeClient = (remoteName?: string) => {
       };
     },
     async getFileRef(fileId) {
+      if (missing) {
+        throw new DriveRequestError("File not found", 404);
+      }
       calls.metadata++;
       return {
         fileId,
@@ -74,6 +85,9 @@ const createFakeClient = (remoteName?: string) => {
       return "";
     },
     async renameFile({ fileId, name }) {
+      if (missing) {
+        throw new DriveRequestError("File not found", 404);
+      }
       calls.renames.push({ fileId, name });
       currentName = name;
       writtenName = name;
@@ -81,6 +95,7 @@ const createFakeClient = (remoteName?: string) => {
         fileId,
         name,
         modifiedTime: "2026-11-30T00:00:02.000Z",
+        trashed,
       };
     },
   };
@@ -91,6 +106,14 @@ const createFakeClient = (remoteName?: string) => {
     remoteName: () => currentName,
     setRemoteName: (name: string) => {
       currentName = name;
+    },
+    /** Simulate the user deleting the adopted file in Drive. */
+    setMissing: (value: boolean) => {
+      missing = value;
+    },
+    /** A trashed file answers metadata calls but is invisible in Drive. */
+    setTrashed: (value: boolean) => {
+      trashed = value;
     },
     /** Simulate our own rename landing while the local record lagged behind. */
     setOwnRenameLanded: (name: string) => {
@@ -113,6 +136,8 @@ const createSync = (
     remoteName: current,
     setRemoteName,
     setOwnRenameLanded,
+    setMissing,
+    setTrashed,
   } = createFakeClient(remoteName);
   const storage = createMemoryDriveStorage(initial ?? null);
   const states: string[] = [];
@@ -135,6 +160,8 @@ const createSync = (
     currentName: current,
     setRemoteName,
     setOwnRenameLanded,
+    setMissing,
+    setTrashed,
   };
 };
 
@@ -328,6 +355,95 @@ describe("DriveSync", () => {
     sync.schedule(snapshot({ name: "Renamed again" }));
     await vi.advanceTimersByTimeAsync(INTERVAL);
     expect(calls.renames).toHaveLength(before);
+  });
+
+  it("renames immediately through renameNow, without the throttle", async () => {
+    const { sync, calls, storage } = createSync();
+
+    sync.schedule(snapshot());
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+
+    await sync.renameNow(snapshot({ name: "On the go" }));
+
+    expect(calls.renames).toEqual([
+      { fileId: "file-1", name: "On the go.excalidraw" },
+    ]);
+    expect(storage.read()?.name).toBe("On the go.excalidraw");
+    expect(storage.read()?.ownsName).toBe(true);
+  });
+
+  it("recreates the file when renameNow finds it deleted", async () => {
+    const { sync, calls, storage, setMissing, states } = createSync();
+
+    sync.schedule(snapshot());
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    const originalId = storage.read()!.fileId;
+
+    setMissing(true);
+    await sync.renameNow(snapshot({ name: "After delete" }));
+
+    expect(storage.read()!.fileId).not.toBe(originalId);
+    expect(storage.read()!.name).toBe("After delete.excalidraw");
+    expect(calls.creates).toHaveLength(2);
+    expect(states).toContain("saved");
+  });
+
+  it("recreates a deleted file during a normal flush instead of failing forever", async () => {
+    const { sync, calls, storage, setMissing } = createSync();
+
+    sync.schedule(snapshot());
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    const originalId = storage.read()!.fileId;
+
+    // the user deletes it in Drive, then keeps drawing
+    setMissing(true);
+    sync.schedule(
+      snapshot({
+        elements: [{ id: "a" }] as unknown as SceneSnapshot["elements"],
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+
+    expect(calls.creates).toHaveLength(2);
+    expect(storage.read()!.fileId).not.toBe(originalId);
+  });
+
+  it("recreates the file when renameNow finds it trashed", async () => {
+    const { sync, calls, storage, setTrashed } = createSync();
+
+    sync.schedule(snapshot());
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    const trashedId = storage.read()!.fileId;
+
+    // trashed files still accept PATCH, which is exactly the trap
+    setTrashed(true);
+    await sync.renameNow(snapshot({ name: "Out of the trash" }));
+
+    expect(storage.read()!.fileId).not.toBe(trashedId);
+    expect(storage.read()!.name).toBe("Out of the trash.excalidraw");
+    expect(calls.creates).toHaveLength(2);
+  });
+
+  it("does not recreate twice when a flush and a rename race", async () => {
+    const { sync, calls, storage, setMissing } = createSync();
+
+    sync.schedule(snapshot());
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    const before = storage.read()!.fileId;
+
+    // the adopted file disappears; a throttled flush and a rename land together
+    setMissing(true);
+    sync.schedule(snapshot({ name: "Renamed while deleted" }));
+
+    await Promise.all([
+      sync.flush(),
+      sync.renameNow(snapshot({ name: "Renamed while deleted" })),
+    ]);
+
+    const createsDuringRace = calls.creates.length - 1;
+    expect(createsDuringRace).toBe(1);
+    expect(storage.read()!.fileId).not.toBe(before);
+    expect(storage.read()!.name).toBe("Renamed while deleted.excalidraw");
   });
 
   it("keeps the work pending and reports an error when the upload fails", async () => {

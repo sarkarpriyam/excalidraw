@@ -741,6 +741,14 @@ const ExcalidrawWrapper = () => {
       files: excalidrawAPI.getFiles(),
     }));
 
+    // surfaces Drive failures instead of leaving them inside the submenu
+    driveController.setNotifier((message) => {
+      excalidrawAPI.updateScene({
+        appState: { toast: { message, duration: 6000 } },
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
+    });
+
     // and replaces the scene when one is opened from Drive
     driveController.setSceneLoader(({ elements, appState, files, name }) => {
       excalidrawAPI.updateScene({

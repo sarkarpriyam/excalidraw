@@ -38,6 +38,7 @@ class DriveController {
   private lastSnapshot: SceneSnapshot | null = null;
   private snapshotProvider: (() => SceneSnapshot | null) | null = null;
   private sceneLoader: ((payload: SceneLoadPayload) => void) | null = null;
+  private notifier: ((message: string) => void) | null = null;
   private collaborating = false;
   private signedIn = false;
 
@@ -49,7 +50,18 @@ class DriveController {
     return this.signedIn;
   }
 
+  /** App.tsx installs a toast so failures are not hidden in a submenu. */
+  setNotifier(notifier: (message: string) => void) {
+    this.notifier = notifier;
+  }
+
   private setState(status: DriveSyncState, detail?: string) {
+    if (detail && (status === "error" || status === "saved")) {
+      this.notifier?.(
+        status === "error" ? `Drive sync failed: ${detail}` : detail,
+      );
+    }
+
     const previous = appJotaiStore.get(driveUiStateAtom);
     appJotaiStore.set(driveUiStateAtom, {
       status,
@@ -246,10 +258,40 @@ class DriveController {
     if (!this.signedIn) {
       return;
     }
-    if (this.lastSnapshot) {
-      this.ensureSync().schedule(this.lastSnapshot);
+    // read the scene now: `lastSnapshot` can be stale (e.g. right after a
+    // rename), and syncing a stale snapshot would silently undo the intent
+    const fresh = this.snapshotProvider?.() ?? this.lastSnapshot;
+    if (fresh) {
+      this.lastSnapshot = fresh;
+      this.ensureSync().schedule(fresh);
     }
     await this.ensureSync().flush();
+  }
+
+  /**
+   * Rename the adopted Drive file immediately, for the explicit dialog.
+   * Bypasses the 20s throttle and the ownership guard — the user typed it.
+   */
+  async renameSceneFile(name: string): Promise<void> {
+    if (!this.isConfigured) {
+      return;
+    }
+
+    const base = this.snapshotProvider?.() ?? this.lastSnapshot;
+    if (!base) {
+      return;
+    }
+
+    const snapshot: SceneSnapshot = { ...base, name };
+    this.lastSnapshot = snapshot;
+
+    if (!this.signedIn) {
+      // not signed in: the name still applies to the scene, and the Drive file
+      // follows on the next successful sign-in
+      return;
+    }
+
+    await this.ensureSync().renameNow(snapshot);
   }
 
   /** Tab hide / blur: push pending work instead of waiting out the throttle. */

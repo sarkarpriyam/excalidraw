@@ -16,12 +16,16 @@ import type {
 
 type TokenProvider = () => Promise<string> | string;
 
-class DriveRequestError extends Error {
+export class DriveRequestError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
     this.name = "DriveRequestError";
   }
 }
+
+/** True when Drive says the file is gone (deleted in drive.google.com). */
+export const isDriveNotFound = (error: unknown): boolean =>
+  error instanceof DriveRequestError && error.status === 404;
 
 const escapeQueryValue = (value: string) =>
   value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
@@ -44,6 +48,9 @@ const parseFileRef = (data: any): DriveFileRef => ({
   fileId: data.id,
   name: data.name,
   modifiedTime: data.modifiedTime ?? null,
+  // a trashed file still answers PATCH/GET, so callers must check this or they
+  // will happily "rename" a file the user deleted
+  trashed: data.trashed === true,
   writtenName:
     typeof data.appProperties?.excalidrawName === "string"
       ? data.appProperties.excalidrawName
@@ -131,7 +138,7 @@ export class GoogleDriveClient implements DriveClient {
    * Field mask used everywhere: we only ever need identity, display name and
    * the concurrency token (`modifiedTime`).
    */
-  private static readonly FIELDS = "id,name,modifiedTime,appProperties";
+  private static readonly FIELDS = "id,name,modifiedTime,appProperties,trashed";
 
   async findOrCreateFolder(name: string): Promise<string> {
     const query = [
@@ -249,7 +256,7 @@ export class GoogleDriveClient implements DriveClient {
       spaces: "drive",
       orderBy: "modifiedTime desc",
       pageSize: String(pageSize),
-      fields: "nextPageToken,files(id,name,modifiedTime)",
+      fields: "nextPageToken,files(id,name,modifiedTime,trashed)",
     });
 
     if (pageToken) {

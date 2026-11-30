@@ -7,6 +7,7 @@ import {
   DRIVE_SYNC_INTERVAL_MS,
 } from "./constants";
 
+import { isDriveNotFound } from "./DriveClient";
 import { digestContent } from "./digest";
 
 import type {
@@ -66,6 +67,15 @@ export class DriveSync {
   private inFlight = false;
   private rerunRequested = false;
   private folderId: string | null = null;
+  /** Set when the adopted file vanished; the flush recreates it. */
+  private remoteMissing = false;
+
+  /**
+   * All network work runs through this chain. The throttle and the explicit
+   * rename can fire within the same second; without serialisation both can see
+   * the same dead file and each recreate it, leaving duplicate Drive files.
+   */
+  private queue: Promise<unknown> = Promise.resolve();
 
   /**
    * Cheap change detector: the editor hands us a new array only when the scene
@@ -112,8 +122,18 @@ export class DriveSync {
     }, this.intervalMs);
   }
 
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(task, task);
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
   /** Upload now, if there is anything pending. */
   async flush(): Promise<void> {
+    return this.enqueue(() => this.flushInner());
+  }
+
+  private async flushInner(): Promise<void> {
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -210,6 +230,119 @@ export class DriveSync {
     };
   }
 
+  /**
+   * Re-create a Drive file the user deleted in drive.google.com. The adoption
+   * record points at a file id that no longer resolves, so the only recovery is
+   * a fresh file carrying the current name and content.
+   */
+  private async recreateAdopted(
+    name: string,
+    content: string,
+    digest: string,
+  ): Promise<AdoptedFile> {
+    this.folderId =
+      this.folderId ??
+      (await this.options.client.findOrCreateFolder(DRIVE_FOLDER_NAME));
+
+    const created = await this.options.client.createSceneFile({
+      name,
+      folderId: this.folderId,
+      content,
+    });
+
+    return { ...created, contentDigest: digest, ownsName: true };
+  }
+
+  /**
+   * Rename straight away, for the explicit "Rename drawing…" action.
+   *
+   * Deliberately bypasses the throttle and the ownership guard: the user typed
+   * the name, so there is nothing to second-guess. A deleted file is recreated
+   * under the new name instead of failing.
+   */
+  async renameNow(snapshot: SceneSnapshot): Promise<void> {
+    return this.enqueue(() => this.renameNowInner(snapshot));
+  }
+
+  private async renameNowInner(snapshot: SceneSnapshot): Promise<void> {
+    const content = this.serialize(snapshot);
+    const digest = await this.digest(content);
+    const desiredName = sceneFileName(snapshot.name);
+    const adopted = this.options.storage.read();
+
+    this.setState("saving");
+
+    if (!adopted) {
+      // nothing adopted yet: creating with the new name is the rename
+      try {
+        const record = await this.recreateAdopted(desiredName, content, digest);
+        this.options.storage.write(record);
+        this.lastSeen = {
+          elements: snapshot.elements,
+          files: snapshot.files,
+          name: snapshot.name,
+        };
+        this.setState("saved");
+      } catch (error: any) {
+        this.setState("error", error?.message ?? String(error));
+      }
+      return;
+    }
+
+    try {
+      const renamed = await this.options.client.renameFile({
+        fileId: adopted.fileId,
+        name: desiredName,
+      });
+
+      if (renamed.trashed) {
+        const record = await this.recreateAdopted(desiredName, content, digest);
+        this.options.storage.write(record);
+        this.setState(
+          "saved",
+          "The Drive file was in the trash, so a new one was created",
+        );
+        return;
+      }
+
+      this.options.storage.write({
+        ...adopted,
+        name: renamed.name,
+        modifiedTime: renamed.modifiedTime,
+        ownsName: true,
+      });
+      this.lastSeen = {
+        elements: snapshot.elements,
+        files: snapshot.files,
+        name: snapshot.name,
+      };
+      this.setState("saved");
+    } catch (error: any) {
+      if (isDriveNotFound(error)) {
+        try {
+          const record = await this.recreateAdopted(
+            desiredName,
+            content,
+            digest,
+          );
+          this.options.storage.write(record);
+          this.setState(
+            "saved",
+            "The Drive file had been deleted, so a new one was created",
+          );
+          return;
+        } catch (recreateError: any) {
+          this.setState(
+            "error",
+            recreateError?.message ?? String(recreateError),
+          );
+          return;
+        }
+      }
+      this.setState("error", error?.message ?? String(error));
+    }
+  }
+
   private async createAdopted(plan: FlushPlan): Promise<AdoptedFile> {
     this.folderId =
       this.folderId ??
@@ -236,17 +369,58 @@ export class DriveSync {
 
     if (plan.needsRename) {
       Object.assign(record, await this.reconcileName(record, plan.desiredName));
+
+      if (this.remoteMissing) {
+        this.remoteMissing = false;
+        const recreated = await this.recreateAdopted(
+          plan.desiredName,
+          plan.content,
+          plan.digest,
+        );
+        this.setState(
+          "saved",
+          "The Drive file had been deleted, so a new one was created",
+        );
+        return recreated;
+      }
     }
 
     if (plan.needsUpload) {
-      const updated = await this.options.client.updateSceneFile({
-        fileId: record.fileId,
-        content: plan.content,
-      });
-      record.fileId = updated.fileId;
-      record.name = updated.name ?? record.name;
-      record.modifiedTime = updated.modifiedTime;
-      record.contentDigest = plan.digest;
+      try {
+        const updated = await this.options.client.updateSceneFile({
+          fileId: record.fileId,
+          content: plan.content,
+        });
+
+        if (updated.trashed) {
+          return this.recreateAdopted(
+            plan.desiredName,
+            plan.content,
+            plan.digest,
+          );
+        }
+
+        record.fileId = updated.fileId;
+        record.name = updated.name ?? record.name;
+        record.modifiedTime = updated.modifiedTime;
+        record.contentDigest = plan.digest;
+      } catch (error) {
+        if (!isDriveNotFound(error)) {
+          throw error;
+        }
+        // the file was deleted in Drive: start a new one rather than failing
+        // every 20 seconds forever
+        const recreated = await this.recreateAdopted(
+          plan.desiredName,
+          plan.content,
+          plan.digest,
+        );
+        this.setState(
+          "saved",
+          "The Drive file had been deleted, so a new one was created",
+        );
+        return recreated;
+      }
     }
 
     return record;
@@ -262,7 +436,21 @@ export class DriveSync {
     record: AdoptedFile,
     desiredName: string,
   ): Promise<AdoptedFile> {
-    const remote = await this.options.client.getFileRef(record.fileId);
+    let remote;
+    try {
+      remote = await this.options.client.getFileRef(record.fileId);
+    } catch (error) {
+      if (!isDriveNotFound(error)) {
+        throw error;
+      }
+      this.remoteMissing = true;
+      return record;
+    }
+
+    if (remote.trashed) {
+      this.remoteMissing = true;
+      return record;
+    }
 
     if (remote.name !== record.name) {
       const weWroteIt =
