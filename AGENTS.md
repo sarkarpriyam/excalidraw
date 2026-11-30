@@ -18,3 +18,37 @@ Workflow for changing translations:
    - Uploads land as unapproved suggestions. A string with an approved translation keeps exporting the approved one, so changing an approved translation also needs an approval (Crowdin editor, or the API: add the translation, then `POST /approvals`).
 4. Sync back: `crowdin download -b master` in the same checkout. The output matches the integration's files byte for byte, so its next sync finds nothing to push.
 5. Check `git diff`: the edited files should match your edits exactly (a mismatch means Crowdin still exports another translation). Commit and push to `l10n_master`; CI recomputes `percentages.json`.
+
+# Fork maintenance
+
+This is a personal fork of `excalidraw/excalidraw`, kept in sync with upstream and extended with local features. Upstream contributions are out of scope: no PRs, issues, or comments are sent to `excalidraw/excalidraw`.
+
+- `origin` → `sarkarpriyam/excalidraw`: this fork, the push target
+- `upstream` → `excalidraw/excalidraw`: source of updates, read-only
+
+`master` is upstream plus local commits, so it diverges permanently:
+
+```bash
+git fetch upstream
+git merge upstream/master      # on master
+git push origin master
+```
+
+- Never push to `upstream`; `remote.pushDefault` and `branch.master.pushRemote` both point at `origin`.
+- Working directly on `master` is fine. There is no upstream PR flow to keep clean, so features can be committed as they land.
+- After merging upstream, run `yarn install` (the lockfile and workspaces change often) and `yarn test:typecheck`.
+- Issues, triage and domain docs are configured for this fork in `docs/agents/`; read those before creating issues or writing docs.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in this fork's GitHub Issues, `sarkarpriyam/excalidraw`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Five canonical labels, names unchanged from the defaults. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Multi-context: per-package `GLOSSARY.md` files behind a root `GLOSSARY-MAP.md`. See `docs/agents/domain.md`.
