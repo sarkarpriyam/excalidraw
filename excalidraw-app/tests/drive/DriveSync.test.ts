@@ -68,7 +68,7 @@ const createFakeClient = (remoteName?: string) => {
       };
     },
     async listSceneFiles() {
-      return [];
+      return { files: [], nextPageToken: null };
     },
     async getSceneContent() {
       return "";

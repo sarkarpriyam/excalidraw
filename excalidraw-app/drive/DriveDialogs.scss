@@ -31,6 +31,36 @@
     color: var(--color-danger);
     word-break: break-word;
   }
+
+  &__search {
+    width: 100%;
+  }
+
+  &__footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-top: 0.25rem;
+  }
+
+  &__pager {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+  }
+
+  &__page-label {
+    font-size: 0.8125rem;
+    opacity: 0.7;
+    white-space: nowrap;
+  }
+}
+
+.drive-dialog__secondary:disabled {
+  opacity: 0.45;
+  cursor: default;
+  text-decoration: none;
 }
 
 .drive-file-list {

@@ -797,8 +797,13 @@
     "open": {
       "title": "Open from Google Drive",
       "loading": "Loading your drawings…",
-      "empty": "No drawings signed in on this Google account yet.",
-      "refresh": "Refresh list",
+      "empty": "No drawings saved to this Google account yet.",
+      "noMatches": "No drawings match “{{query}}”.",
+      "searchPlaceholder": "Search drawings…",
+      "refresh": "Refresh",
+      "previous": "Previous",
+      "next": "Next",
+      "page": "Page {{page}}",
       "opening": "Opening…",
       "listFailed": "Could not list Google Drive files",
       "openFailed": "Could not open that file"

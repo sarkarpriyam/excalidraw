@@ -1,10 +1,10 @@
 import { actionChangeProjectName } from "@excalidraw/excalidraw/actions/actionExport";
 import { useExcalidrawActionManager } from "@excalidraw/excalidraw/components/App";
-import { useUIAppState } from "@excalidraw/excalidraw/context/ui-appState";
 import { Dialog } from "@excalidraw/excalidraw/components/Dialog";
 import { FilledButton } from "@excalidraw/excalidraw/components/FilledButton";
+import { useUIAppState } from "@excalidraw/excalidraw/context/ui-appState";
 import { useI18n } from "@excalidraw/excalidraw/i18n";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 
 import { useAtom } from "../app-jotai";
 
@@ -13,7 +13,19 @@ import { driveDialogAtom } from "./DriveState";
 
 import "./DriveDialogs.scss";
 
+import {
+  currentPageToken,
+  hasPreviousPage,
+  initialPageState,
+  nextPageState,
+  pageNumber,
+  previousPageState,
+} from "./paging";
+
+import type { DrivePageState } from "./paging";
 import type { DriveFileRef } from "./types";
+
+const SEARCH_DEBOUNCE_MS = 300;
 
 const formatTimestamp = (iso: string | null, locale: string) =>
   iso ? new Date(iso).toLocaleString(locale) : "";
@@ -86,38 +98,99 @@ const RenameDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
 
 /**
  * "Open from Drive…": our own list of app-created scene files (no Picker, no
- * API key). Opening pushes the current scene first — see DriveController.openFile.
+ * API key), sorted by modified time and paged 5 at a time.
+ *
+ * Search and paging are both server-side: the Drive query carries the search
+ * term and `pageToken`, so "next" always means "the next 5 matches" rather than
+ * "the next 5 rows of an unfiltered list".
  */
 const OpenDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const { t, langCode } = useI18n();
+
+  // `t` is a new function on every render; keeping it in an effect dependency
+  // array refetches the list forever. Read it through a ref instead.
+  const translate = useRef(t);
+  translate.current = t;
+
+  const [paging, setPaging] = useState<DrivePageState>(initialPageState);
   const [files, setFiles] = useState<DriveFileRef[] | null>(null);
+  const [nextPageToken, setNextPageToken] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
-  const load = React.useCallback(() => {
-    setError(null);
+  useEffect(() => {
+    const timer = window.setTimeout(
+      () => setDebouncedSearch(search.trim()),
+      SEARCH_DEBOUNCE_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  // a new search starts from the first page; returning the same state on mount
+  // avoids a second identical fetch
+  useEffect(() => {
+    setPaging((state) =>
+      state.index === 0 && state.tokens.length === 1
+        ? state
+        : initialPageState(),
+    );
+  }, [debouncedSearch]);
+
+  useEffect(() => {
+    let cancelled = false;
     setFiles(null);
-    driveController
-      .listFiles()
-      .then(setFiles)
-      .catch((reason: any) =>
-        setError(reason?.message ?? t("drive.open.listFailed")),
-      );
-  }, [t]);
-
-  useEffect(load, [load]);
-
-  const open = async (file: DriveFileRef) => {
-    setOpening(file.fileId);
     setError(null);
-    try {
-      await driveController.openFile(file);
-      onClose();
-    } catch (reason: any) {
-      setError(reason?.message ?? t("drive.open.openFailed"));
-      setOpening(null);
-    }
-  };
+
+    driveController
+      .listFiles({
+        pageToken: currentPageToken(paging),
+        search: debouncedSearch || undefined,
+      })
+      .then((page) => {
+        if (cancelled) {
+          return;
+        }
+        setFiles(page.files);
+        setNextPageToken(page.nextPageToken);
+      })
+      .catch((reason: any) => {
+        if (cancelled) {
+          return;
+        }
+        setError(reason?.message ?? translate.current("drive.open.listFailed"));
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [paging, debouncedSearch, reloadKey]);
+
+  const goNext = () =>
+    setPaging((state) => nextPageState(state, nextPageToken));
+
+  const goPrevious = () => setPaging(previousPageState);
+
+  const open = useCallback(
+    async (file: DriveFileRef) => {
+      setOpening(file.fileId);
+      setError(null);
+      try {
+        await driveController.openFile(file);
+        onClose();
+      } catch (reason: any) {
+        setError(reason?.message ?? t("drive.open.openFailed"));
+        setOpening(null);
+      }
+    },
+    [onClose, t],
+  );
+
+  const pageLabel = t("drive.open.page", {
+    page: String(pageNumber(paging)),
+  });
 
   return (
     <Dialog
@@ -126,13 +199,29 @@ const OpenDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       size="regular"
     >
       <div className="drive-dialog">
+        <input
+          className="TextInput drive-dialog__search"
+          type="search"
+          value={search}
+          placeholder={t("drive.open.searchPlaceholder")}
+          onChange={(event) => setSearch(event.target.value)}
+          aria-label={t("drive.open.searchPlaceholder")}
+        />
+
         {!files && !error && <p>{t("drive.open.loading")}</p>}
         {error && (
           <p className="drive-dialog__error" role="alert">
             {error}
           </p>
         )}
-        {files && files.length === 0 && <p>{t("drive.open.empty")}</p>}
+        {files && files.length === 0 && (
+          <p>
+            {debouncedSearch
+              ? t("drive.open.noMatches", { query: debouncedSearch })
+              : t("drive.open.empty")}
+          </p>
+        )}
+
         {files && files.length > 0 && (
           <ul className="drive-file-list">
             {files.map((file) => (
@@ -157,11 +246,32 @@ const OpenDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
             ))}
           </ul>
         )}
-        <div className="drive-dialog__actions">
+
+        <div className="drive-dialog__footer">
+          <div className="drive-dialog__pager">
+            <button
+              type="button"
+              className="drive-dialog__secondary"
+              onClick={goPrevious}
+              disabled={!hasPreviousPage(paging) || opening !== null}
+            >
+              {t("drive.open.previous")}
+            </button>
+            <span className="drive-dialog__page-label">{pageLabel}</span>
+            <button
+              type="button"
+              className="drive-dialog__secondary"
+              onClick={goNext}
+              disabled={!nextPageToken || opening !== null}
+            >
+              {t("drive.open.next")}
+            </button>
+          </div>
           <button
             type="button"
             className="drive-dialog__secondary"
-            onClick={load}
+            onClick={() => setReloadKey((key) => key + 1)}
+            disabled={opening !== null}
           >
             {t("drive.open.refresh")}
           </button>

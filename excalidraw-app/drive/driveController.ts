@@ -17,6 +17,7 @@ import { DriveSync } from "./DriveSync";
 import { digestContent } from "./digest";
 
 import type {
+  DriveFilePage,
   DriveFileRef,
   DriveSyncState,
   SceneLoadPayload,
@@ -152,9 +153,12 @@ class DriveController {
     this.sceneLoader = loader;
   }
 
-  /** Files the app created in Drive, newest first. */
-  async listFiles(): Promise<DriveFileRef[]> {
-    return this.ensureClient().listSceneFiles();
+  /** One page of files the app created in Drive, newest first. */
+  async listFiles(args: {
+    pageToken?: string | null;
+    search?: string;
+  }): Promise<DriveFilePage> {
+    return this.ensureClient().listSceneFiles(args);
   }
 
   /**

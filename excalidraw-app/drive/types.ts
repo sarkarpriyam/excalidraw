@@ -38,6 +38,12 @@ export type AdoptedFile = DriveFileRef & {
   ownsName: boolean;
 };
 
+export type DriveFilePage = {
+  files: DriveFileRef[];
+  /** Opaque cursor for the next page, or null on the last page. */
+  nextPageToken: string | null;
+};
+
 export type SceneFileContent = {
   name: string;
   content: string;
@@ -66,8 +72,12 @@ export interface DriveClient {
   /** Metadata-only rename; content is untouched. */
   renameFile(args: { fileId: string; name: string }): Promise<DriveFileRef>;
 
-  /** Scene files this app created, newest first. */
-  listSceneFiles(): Promise<DriveFileRef[]>;
+  /** One page of scene files this app created, newest first. */
+  listSceneFiles(args?: {
+    pageSize?: number;
+    pageToken?: string | null;
+    search?: string;
+  }): Promise<DriveFilePage>;
 
   /** Raw `.excalidraw` JSON of one file. */
   getSceneContent(fileId: string): Promise<string>;

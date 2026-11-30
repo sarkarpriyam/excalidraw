@@ -1,12 +1,18 @@
 import {
   DRIVE_API_BASE,
+  DRIVE_FILES_PAGE_SIZE,
   DRIVE_FOLDER_MIME_TYPE,
   DRIVE_RESUMABLE_THRESHOLD_BYTES,
   DRIVE_SCENE_MIME_TYPE,
   DRIVE_UPLOAD_BASE,
 } from "./constants";
 
-import type { DriveClient, DriveFileRef, SceneFileContent } from "./types";
+import type {
+  DriveClient,
+  DriveFilePage,
+  DriveFileRef,
+  SceneFileContent,
+} from "./types";
 
 type TokenProvider = () => Promise<string> | string;
 
@@ -19,6 +25,20 @@ class DriveRequestError extends Error {
 
 const escapeQueryValue = (value: string) =>
   value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+
+/**
+ * Drive query for the "Open from Drive…" list. Search is pushed to Drive rather
+ * than filtering client-side, so a page of N is N matches — not N rows minus
+ * whatever a local filter removed.
+ */
+export const buildSceneFilesQuery = (search?: string): string => {
+  const parts = [`mimeType = '${DRIVE_SCENE_MIME_TYPE}'`, "trashed = false"];
+  const term = search?.trim();
+  if (term) {
+    parts.unshift(`name contains '${escapeQueryValue(term)}'`);
+  }
+  return parts.join(" and ");
+};
 
 const parseFileRef = (data: any): DriveFileRef => ({
   fileId: data.id,
@@ -211,23 +231,39 @@ export class GoogleDriveClient implements DriveClient {
     return parseFileRef(result);
   }
 
-  /** Scene files this app created, newest first (drive.file sees only ours). */
-  async listSceneFiles(): Promise<DriveFileRef[]> {
-    const query = [
-      `mimeType = '${DRIVE_SCENE_MIME_TYPE}'`,
-      "trashed = false",
-    ].join(" and ");
+  /**
+   * One page of scene files this app created, newest first. `drive.file` means
+   * we only ever see our own files, so no folder scoping is needed.
+   */
+  async listSceneFiles({
+    pageSize = DRIVE_FILES_PAGE_SIZE,
+    pageToken,
+    search,
+  }: {
+    pageSize?: number;
+    pageToken?: string | null;
+    search?: string;
+  } = {}): Promise<DriveFilePage> {
+    const params = new URLSearchParams({
+      q: buildSceneFilesQuery(search),
+      spaces: "drive",
+      orderBy: "modifiedTime desc",
+      pageSize: String(pageSize),
+      fields: "nextPageToken,files(id,name,modifiedTime)",
+    });
 
-    const url = `${DRIVE_API_BASE}/files?q=${encodeURIComponent(
-      query,
-    )}&spaces=drive&orderBy=${encodeURIComponent(
-      "modifiedTime desc",
-    )}&pageSize=100&fields=${encodeURIComponent(
-      "files(id,name,modifiedTime)",
-    )}`;
+    if (pageToken) {
+      params.set("pageToken", pageToken);
+    }
 
-    const found = await this.request(url, { method: "GET" });
-    return (found?.files ?? []).map(parseFileRef);
+    const found = await this.request(`${DRIVE_API_BASE}/files?${params}`, {
+      method: "GET",
+    });
+
+    return {
+      files: (found?.files ?? []).map(parseFileRef),
+      nextPageToken: found?.nextPageToken ?? null,
+    };
   }
 
   /** Raw scene JSON, used by "Open from Drive…". */
