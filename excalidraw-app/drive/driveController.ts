@@ -14,7 +14,11 @@ import {
   signOut as authSignOut,
 } from "./DriveAuth";
 import { driveClashAtom, driveUiStateAtom } from "./DriveState";
-import { localDriveStorage } from "./DriveStorage";
+import {
+  isMirroringEnabled,
+  localDriveStorage,
+  setMirroringEnabled,
+} from "./DriveStorage";
 import { DriveSync } from "./DriveSync";
 import { digestContent } from "./digest";
 
@@ -48,6 +52,11 @@ class DriveController {
 
   isSignedIn(): boolean {
     return this.signedIn;
+  }
+
+  /** False after the user removed the Drive copy, until they save it again. */
+  isMirroring(): boolean {
+    return isMirroringEnabled();
   }
 
   /** App.tsx installs a toast so failures are not hidden in a submenu. */
@@ -118,6 +127,12 @@ class DriveController {
       this.setState("idle");
 
       // notice a file deleted or renamed in Drive before the first write
+      if (!this.isMirroring()) {
+        // the user removed the Drive copy on purpose; do not recreate it
+        this.setState("paused");
+        return;
+      }
+
       const adoption = await this.ensureSync().verifyAdoption();
       if (adoption === "missing") {
         this.notifier?.(
@@ -195,11 +210,25 @@ class DriveController {
   /** Delete the Drive copy and forget the adoption. */
   async removeDriveCopy(): Promise<void> {
     try {
+      // stop mirroring first: otherwise the queued autosave recreates the file
+      // seconds after the user deleted it
+      setMirroringEnabled(false);
+      this.ensureSync().clearPending();
       await this.ensureSync().deleteAdopted();
-      this.setState("idle");
+      this.setState("paused");
     } catch (error: any) {
+      setMirroringEnabled(true);
       this.setState("error", error?.message ?? String(error));
     }
+  }
+
+  /** Explicitly start mirroring again after a removal. */
+  async saveToDrive(): Promise<void> {
+    if (!this.signedIn) {
+      return;
+    }
+    setMirroringEnabled(true);
+    this.captureCurrentScene();
   }
 
   async signOut() {
@@ -274,6 +303,7 @@ class DriveController {
       ownsName: true,
     });
 
+    setMirroringEnabled(true);
     this.lastSnapshot = null;
     this.setState("saved");
 
@@ -305,7 +335,12 @@ class DriveController {
     appState: SceneSnapshot["appState"],
     files: SceneSnapshot["files"],
   ) {
-    if (!this.isConfigured || !this.signedIn || this.collaborating) {
+    if (
+      !this.isConfigured ||
+      !this.signedIn ||
+      this.collaborating ||
+      !this.isMirroring()
+    ) {
       return;
     }
 
@@ -319,7 +354,7 @@ class DriveController {
   }
 
   async syncNow() {
-    if (!this.signedIn) {
+    if (!this.signedIn || !this.isMirroring()) {
       return;
     }
     // read the scene now: `lastSnapshot` can be stale (e.g. right after a
@@ -360,7 +395,7 @@ class DriveController {
 
   /** Tab hide / blur: push pending work instead of waiting out the throttle. */
   async flush() {
-    if (!this.signedIn) {
+    if (!this.signedIn || !this.isMirroring()) {
       return;
     }
     await this.ensureSync().flush();

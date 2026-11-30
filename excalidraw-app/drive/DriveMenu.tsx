@@ -24,6 +24,8 @@ const useStatusLabel = (status: string, lastSyncedAt: number | null) => {
       return t("drive.status.error");
     case "idle":
       return t("drive.status.idle");
+    case "paused":
+      return t("drive.status.paused");
     default:
       return t("drive.status.signedOut");
   }
@@ -39,6 +41,7 @@ export const DriveMenu = React.memo(() => {
   const statusLabel = useStatusLabel(status, lastSyncedAt);
   const setDialog = useSetAtom(driveDialogAtom);
   const signedIn = driveController.isSignedIn();
+  const mirroring = driveController.isMirroring();
 
   return (
     <MainMenu.Sub>
@@ -60,13 +63,23 @@ export const DriveMenu = React.memo(() => {
             <MainMenu.Item onSelect={() => setDialog("open")}>
               {t("drive.action.open")}
             </MainMenu.Item>
-            <MainMenu.Item onSelect={() => void driveController.syncNow()}>
-              {t("drive.action.syncNow")}
-            </MainMenu.Item>
+            {mirroring ? (
+              <MainMenu.Item onSelect={() => void driveController.syncNow()}>
+                {t("drive.action.syncNow")}
+              </MainMenu.Item>
+            ) : (
+              <MainMenu.Item
+                onSelect={() => void driveController.saveToDrive()}
+              >
+                {t("drive.action.saveToDrive")}
+              </MainMenu.Item>
+            )}
             <MainMenu.Separator />
-            <MainMenu.Item onSelect={() => setDialog("remove")}>
-              {t("drive.action.remove")}
-            </MainMenu.Item>
+            {mirroring && (
+              <MainMenu.Item onSelect={() => setDialog("remove")}>
+                {t("drive.action.remove")}
+              </MainMenu.Item>
+            )}
             <MainMenu.Item onSelect={() => void driveController.signOut()}>
               {t("drive.action.signOut")}
             </MainMenu.Item>

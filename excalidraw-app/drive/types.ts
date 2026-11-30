@@ -115,4 +115,5 @@ export type DriveSyncState =
   | "saving"
   | "saved"
   | "clash"
+  | "paused"
   | "error";

@@ -663,6 +663,17 @@ export class DriveSync {
     return this.pendingClash !== null;
   }
 
+  /** Drop queued work, e.g. when the user removes the Drive copy. */
+  clearPending(): void {
+    if (this.timer) {
+      clearTimeout(this.timer);
+    }
+    this.timer = null;
+    this.pending = null;
+    this.pendingClash = null;
+    this.lastSeen = null;
+  }
+
   /** True when there is work the throttle has not pushed yet. */
   hasPendingWork(): boolean {
     return this.pending !== null || this.timer !== null || this.inFlight;

@@ -1,4 +1,4 @@
-import { DRIVE_STORAGE_KEY } from "./constants";
+import { DRIVE_PAUSED_KEY, DRIVE_STORAGE_KEY } from "./constants";
 
 import type { AdoptedFile, DriveStorage } from "./types";
 
@@ -66,6 +66,33 @@ export const localDriveStorage: DriveStorage = {
       console.warn("excalidraw: could not persist Drive file reference", error);
     }
   },
+};
+
+/**
+ * Whether the user wants this drawing mirrored.
+ *
+ * Removing the Drive copy sets this, and only an explicit "Save to Drive…"
+ * clears it. Without it the next autosave recreates the file seconds after the
+ * user deleted it, which reads as "Remove from Drive does not work".
+ */
+export const isMirroringEnabled = (): boolean => {
+  try {
+    return localStorage.getItem(DRIVE_PAUSED_KEY) !== "1";
+  } catch {
+    return true;
+  }
+};
+
+export const setMirroringEnabled = (enabled: boolean): void => {
+  try {
+    if (enabled) {
+      localStorage.removeItem(DRIVE_PAUSED_KEY);
+    } else {
+      localStorage.setItem(DRIVE_PAUSED_KEY, "1");
+    }
+  } catch {
+    // non-fatal: worst case the pause does not survive a reload
+  }
 };
 
 export const createMemoryDriveStorage = (

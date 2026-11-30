@@ -785,6 +785,7 @@
       "signIn": "Sign in with Google",
       "signOut": "Sign out",
       "syncNow": "Sync now",
+      "saveToDrive": "Save to Drive…",
       "rename": "Rename drawing…",
       "open": "Open from Drive…",
       "remove": "Remove from Drive…"
@@ -825,6 +826,7 @@
     "status": {
       "signedOut": "Not signed in",
       "idle": "Ready",
+      "paused": "Not saved to Drive",
       "saving": "Syncing…",
       "saved": "Synced {{time}}",
       "savedNoTime": "Synced",

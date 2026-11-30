@@ -35,6 +35,9 @@ export const DRIVE_SYNC_INTERVAL_MS = 20_000;
 /** How many files the "Open from Drive…" list shows per page. */
 export const DRIVE_FILES_PAGE_SIZE = 5;
 
+/** localStorage key remembering that the user removed the Drive copy. */
+export const DRIVE_PAUSED_KEY = "excalidraw-drive-paused";
+
 /** localStorage key holding the adopted file record. See DriveStorage. */
 export const DRIVE_STORAGE_KEY = "excalidraw-drive";
 
