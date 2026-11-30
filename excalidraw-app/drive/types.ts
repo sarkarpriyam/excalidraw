@@ -65,7 +65,21 @@ export interface DriveClient {
 
   /** Metadata-only rename; content is untouched. */
   renameFile(args: { fileId: string; name: string }): Promise<DriveFileRef>;
+
+  /** Scene files this app created, newest first. */
+  listSceneFiles(): Promise<DriveFileRef[]>;
+
+  /** Raw `.excalidraw` JSON of one file. */
+  getSceneContent(fileId: string): Promise<string>;
 }
+
+/** What the host app needs to install a scene opened from Drive. */
+export type SceneLoadPayload = {
+  elements: readonly OrderedExcalidrawElement[];
+  appState: AppState;
+  files: BinaryFiles;
+  name: string;
+};
 
 export type SceneSnapshot = {
   name: string;

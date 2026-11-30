@@ -125,6 +125,7 @@ import {
 
 import { loadFilesFromFirebase } from "./data/firebase";
 import { driveController } from "./drive/driveController";
+import { DriveDialogs } from "./drive/DriveDialogs";
 import {
   LibraryIndexedDBAdapter,
   LibraryLocalStorageMigrationAdapter,
@@ -739,6 +740,19 @@ const ExcalidrawWrapper = () => {
       appState: excalidrawAPI.getAppState(),
       files: excalidrawAPI.getFiles(),
     }));
+
+    // and replaces the scene when one is opened from Drive
+    driveController.setSceneLoader(({ elements, appState, files, name }) => {
+      excalidrawAPI.updateScene({
+        elements,
+        appState: { ...appState, name },
+        captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+      });
+      const openedFiles = Object.values(files);
+      if (openedFiles.length > 0) {
+        excalidrawAPI.addFiles(openedFiles);
+      }
+    });
   }, [excalidrawAPI]);
 
   useEffect(() => {
@@ -1145,6 +1159,8 @@ const ExcalidrawWrapper = () => {
             }
           }}
         />
+
+        <DriveDialogs />
 
         <AppSidebar />
 

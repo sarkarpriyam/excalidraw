@@ -784,7 +784,24 @@
     "action": {
       "signIn": "Sign in with Google",
       "signOut": "Sign out",
-      "syncNow": "Sync now"
+      "syncNow": "Sync now",
+      "rename": "Rename drawing…",
+      "open": "Open from Drive…"
+    },
+    "rename": {
+      "title": "Rename drawing",
+      "description": "The name is used for the file in your Google Drive folder.",
+      "save": "Rename",
+      "cancel": "Cancel"
+    },
+    "open": {
+      "title": "Open from Google Drive",
+      "loading": "Loading your drawings…",
+      "empty": "No drawings signed in on this Google account yet.",
+      "refresh": "Refresh list",
+      "opening": "Opening…",
+      "listFailed": "Could not list Google Drive files",
+      "openFailed": "Could not open that file"
     },
     "status": {
       "signedOut": "Not signed in",

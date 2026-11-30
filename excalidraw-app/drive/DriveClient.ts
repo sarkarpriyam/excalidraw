@@ -211,6 +211,36 @@ export class GoogleDriveClient implements DriveClient {
     return parseFileRef(result);
   }
 
+  /** Scene files this app created, newest first (drive.file sees only ours). */
+  async listSceneFiles(): Promise<DriveFileRef[]> {
+    const query = [
+      `mimeType = '${DRIVE_SCENE_MIME_TYPE}'`,
+      "trashed = false",
+    ].join(" and ");
+
+    const url = `${DRIVE_API_BASE}/files?q=${encodeURIComponent(
+      query,
+    )}&spaces=drive&orderBy=${encodeURIComponent(
+      "modifiedTime desc",
+    )}&pageSize=100&fields=${encodeURIComponent(
+      "files(id,name,modifiedTime)",
+    )}`;
+
+    const found = await this.request(url, { method: "GET" });
+    return (found?.files ?? []).map(parseFileRef);
+  }
+
+  /** Raw scene JSON, used by "Open from Drive…". */
+  async getSceneContent(fileId: string): Promise<string> {
+    const response: Response = await this.request(
+      `${DRIVE_API_BASE}/files/${fileId}?alt=media`,
+      { method: "GET" },
+      { raw: true },
+    );
+
+    return response.text();
+  }
+
   /** Rename without touching content. */
   async renameFile({
     fileId,

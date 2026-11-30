@@ -13,3 +13,7 @@ export const driveUiStateAtom = atom<DriveUiState>({
   status: "signed-out",
   lastSyncedAt: null,
 });
+
+/** Which Drive dialog is open, if any. Hosted at app level so it survives the
+ * menu closing. */
+export const driveDialogAtom = atom<"rename" | "open" | null>(null);

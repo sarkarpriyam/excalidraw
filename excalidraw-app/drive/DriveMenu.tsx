@@ -2,11 +2,11 @@ import { useI18n } from "@excalidraw/excalidraw/i18n";
 import { MainMenu } from "@excalidraw/excalidraw/index";
 import React from "react";
 
-import { useAtomValue } from "../app-jotai";
+import { useAtomValue, useSetAtom } from "../app-jotai";
 
 import { driveController } from "./driveController";
 import { DriveIcon } from "./DriveIcon";
-import { driveUiStateAtom } from "./DriveState";
+import { driveDialogAtom, driveUiStateAtom } from "./DriveState";
 
 const useStatusLabel = (status: string, lastSyncedAt: number | null) => {
   const { t } = useI18n();
@@ -37,6 +37,7 @@ export const DriveMenu = React.memo(() => {
   const { t } = useI18n();
   const { status, detail, lastSyncedAt } = useAtomValue(driveUiStateAtom);
   const statusLabel = useStatusLabel(status, lastSyncedAt);
+  const setDialog = useSetAtom(driveDialogAtom);
   const signedIn = driveController.isSignedIn();
 
   return (
@@ -50,12 +51,19 @@ export const DriveMenu = React.memo(() => {
             {detail ? `${statusLabel}: ${detail}` : statusLabel}
           </span>
         </MainMenu.ItemCustom>
+        <MainMenu.Separator />
+        <MainMenu.Item onSelect={() => setDialog("rename")}>
+          {t("drive.action.rename")}
+        </MainMenu.Item>
         {signedIn ? (
           <>
-            <MainMenu.Separator />
+            <MainMenu.Item onSelect={() => setDialog("open")}>
+              {t("drive.action.open")}
+            </MainMenu.Item>
             <MainMenu.Item onSelect={() => void driveController.syncNow()}>
               {t("drive.action.syncNow")}
             </MainMenu.Item>
+            <MainMenu.Separator />
             <MainMenu.Item onSelect={() => void driveController.signOut()}>
               {t("drive.action.signOut")}
             </MainMenu.Item>

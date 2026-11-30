@@ -1,5 +1,9 @@
+import { MIME_TYPES } from "@excalidraw/common";
+import { loadSceneOrLibraryFromBlob } from "@excalidraw/excalidraw/data/blob";
+
 import { appJotaiStore } from "../app-jotai";
 
+import { DRIVE_SCENE_MIME_TYPE } from "./constants";
 import { GoogleDriveClient } from "./DriveClient";
 import {
   getCachedToken,
@@ -10,8 +14,14 @@ import {
 import { driveUiStateAtom } from "./DriveState";
 import { localDriveStorage } from "./DriveStorage";
 import { DriveSync } from "./DriveSync";
+import { digestContent } from "./digest";
 
-import type { SceneSnapshot, DriveSyncState } from "./types";
+import type {
+  DriveFileRef,
+  DriveSyncState,
+  SceneLoadPayload,
+  SceneSnapshot,
+} from "./types";
 
 /**
  * Single owner of the Drive feature's mutable state.
@@ -21,8 +31,10 @@ import type { SceneSnapshot, DriveSyncState } from "./types";
  */
 class DriveController {
   private sync: DriveSync | null = null;
+  private client: GoogleDriveClient | null = null;
   private lastSnapshot: SceneSnapshot | null = null;
   private snapshotProvider: (() => SceneSnapshot | null) | null = null;
+  private sceneLoader: ((payload: SceneLoadPayload) => void) | null = null;
   private collaborating = false;
   private signedIn = false;
 
@@ -43,15 +55,22 @@ class DriveController {
     });
   }
 
-  private ensureSync(): DriveSync {
-    if (!this.sync) {
-      const client = new GoogleDriveClient(async () => {
+  private ensureClient(): GoogleDriveClient {
+    if (!this.client) {
+      this.client = new GoogleDriveClient(async () => {
         const token = getCachedToken();
         if (!token) {
           throw new Error("Signed out of Google Drive");
         }
         return token;
       });
+    }
+    return this.client;
+  }
+
+  private ensureSync(): DriveSync {
+    if (!this.sync) {
+      const client = this.ensureClient();
 
       this.sync = new DriveSync({
         client,
@@ -123,6 +142,66 @@ class DriveController {
    */
   setSnapshotProvider(provider: () => SceneSnapshot | null) {
     this.snapshotProvider = provider;
+  }
+
+  /**
+   * App.tsx installs a loader so a scene opened from Drive can replace the
+   * current one without the controller touching the editor.
+   */
+  setSceneLoader(loader: (payload: SceneLoadPayload) => void) {
+    this.sceneLoader = loader;
+  }
+
+  /** Files the app created in Drive, newest first. */
+  async listFiles(): Promise<DriveFileRef[]> {
+    return this.ensureClient().listSceneFiles();
+  }
+
+  /**
+   * Adopt and open an existing Drive file.
+   *
+   * Order matters (Q21): the current scene is pushed to its own file first, so
+   * opening never costs the user unsaved work.
+   */
+  async openFile(ref: DriveFileRef): Promise<void> {
+    const client = this.ensureClient();
+
+    if (this.signedIn) {
+      await this.syncNow();
+    }
+
+    const content = await client.getSceneContent(ref.fileId);
+    const parsed = await loadSceneOrLibraryFromBlob(
+      new Blob([content], { type: DRIVE_SCENE_MIME_TYPE }),
+      null,
+      null,
+    );
+
+    if (parsed.type !== MIME_TYPES.excalidraw) {
+      throw new Error("That Drive file is not an Excalidraw scene");
+    }
+
+    // Record the digest of what we just loaded so the first flush after opening
+    // does not re-upload identical bytes.
+    const digest = await digestContent(content);
+    localDriveStorage.write({
+      fileId: ref.fileId,
+      name: ref.name,
+      modifiedTime: ref.modifiedTime,
+      contentDigest: digest,
+      ownsName: true,
+    });
+
+    this.lastSnapshot = null;
+    this.setState("saved");
+
+    this.sceneLoader?.({
+      elements: parsed.data.elements,
+      // RestoredAppState is a partial; the host merges it into its own appState
+      appState: parsed.data.appState as SceneLoadPayload["appState"],
+      files: parsed.data.files ?? {},
+      name: ref.name.replace(/\.excalidraw$/i, ""),
+    });
   }
 
   private captureCurrentScene() {

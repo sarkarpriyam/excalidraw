@@ -67,6 +67,12 @@ const createFakeClient = (remoteName?: string) => {
         writtenName,
       };
     },
+    async listSceneFiles() {
+      return [];
+    },
+    async getSceneContent() {
+      return "";
+    },
     async renameFile({ fileId, name }) {
       calls.renames.push({ fileId, name });
       currentName = name;
